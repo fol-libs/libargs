@@ -1,40 +1,49 @@
 # libargs
 
 Pure-FOL (`fol 0.8.x`, `fol_model = "memo"`) declarative CLI argument parser,
-colored help & error renderer, typo suggester, shell completion generator, and
-Unix `man(7)` manpage emitter. Pure library (`kind = "lib"`) depending strictly
-on FOL's bundled `std` and [`libcolr`](https://github.com/fol-libs/libcolr).
+themed help & diagnostics renderer, multi-candidate typo suggester, dynamic &
+static shell completion engine, and Unix `man(7)` manpage generator. Shipped
+strictly as a pure static library (`kind = "lib"`, no `cmd/`) with full Rust
+`clap` v4 + Go `cobra`/`pflag` parity and dependencies strictly limited to
+FOL's bundled `std` and [`libcolr`](https://github.com/fol-libs/libcolr).
 
 ## Features
 
-- **Flat Arena `Command` & `Matches` Trees**: zero recursive types, zero `ali[exp]`
-  wrappers, arbitrary subcommand nesting (`subcommand`, `alias`, `hidden`,
-  per-node `with_version`, `arg_required_else_help`), and formally proved
-  `thm[exp]` invariants (`src/types.fol`, `src/wrap.fol`).
-- **Strict POSIX/GNU Parsing (`parse_argv` / `parse_argv_detailed`)**: 100% pure
-  `fun[exp]` core supporting short clusters (`-ims`, `-vvq`), attached values
-  (`-n5`, `-ivn5`), `--opt=val`/`--opt=`, `--`, bare `-`, negative numeric
-  lookahead (integers, decimals, scientific notation), negatable flags
-  (`--no-<flag>`), `default_missing_value`, `overrides_with`, `num_args` groups
-  (`get_groups`), `value_delimiter`, `global` propagation, `stop_at_positional`,
-  `trailing_var_arg`, and `allow_external_subcommands`.
-- **Typed Extraction, Order & Provenance**: strict `Str`, `Int`, `Flt`, `Bool`,
-  and `Path` parsing, `get_many_flt`, inclusive `int_range`/`flt_range`,
-  `possible_values`, `CLI > Env > Default` precedence (`ValueSource`), exact
-  argv occurrence tracking (`indices_of`, `events`), plus `conflicts_with`,
-  `requires`, and `ArgGroup`.
-- **Typo Suggestions & Static Spec Linter**: Damerau-Levenshtein (OSA) tips for
-  unknown flags (including single-dash hints), subcommands, and enum choices;
-  `validate_spec` catches collisions, invalid names/defaults/aliases, bad arity
-  or ranges, positional ordering bugs, and dangling references.
-- **Colored Help, Errors & OS Shell via `libcolr`**: ANSI-aware wrapping with
-  SGR preservation across line breaks (`wrap_text`), `render_help_for_path_styled`,
-  `render_error_styled_with_theme`, `resolve_color_policy` /
-  `resolve_stderr_color_policy`, `effective_color_mode`, `run_outcome` /
-  `run_or_exit` (`RunOutcome`), and strict `libcolr::strip_ansi(styled) == plain`.
-- **Completions & Manpages**: generate `Bash`, `Zsh`, `Fish`, and `Oslo`
-  completions (honoring `ValueHint`, aliases, hidden items, and exclusions) and
-  Unix `man(7)` manpages (`render_manpage` / `render_manpage_for_cmd`).
+- **Clap v4 + Cobra/pflag Spec & Static Linter**: flat arena `Command` &
+  `Matches` trees (zero recursive types, zero `ali[exp]` wrappers), `SetFalse`,
+  rich `PossibleValue` (help, aliases, hidden), `CommandGroup`, `help_heading`,
+  `display_order`, `deprecated`, `suggest_for`, Cobra shorthands
+  (`persistent_arg`, `mark_flags_mutually_exclusive`,
+  `mark_flags_required_together`, `mark_flags_one_required`, `exact_args`,
+  `min_args`, `max_args`, `range_args`, `no_args`), conditional constraints
+  (`requires_if`, `required_unless_present*`, `required_if_eq`,
+  `default_value_if`, `exclusive`), static `validate_spec`, and proved
+  `thm[exp]` invariants (`src/types.fol`, `src/value.fol`, `src/wrap.fol`).
+- **Pure POSIX/GNU/Clap/Cobra Parser (`parse_argv` / `parse_argv_with_prog`)**:
+  short clusters (`-ims`, `-vvq`), attached values (`-n5`, `-o=val`),
+  `--flag=true|false`, `--opt=val`, `--`, bare `-`, `override_self`,
+  `require_equals`, `value_terminator`, `last`, `allow_negative_numbers`,
+  `ignore_case` canonicalization, unambiguous prefix inference
+  (`infer_subcommands`, `infer_long_args`), `subcommand_negates_reqs`,
+  `args_conflicts_with_subcommands`, `subcommand_precedence_over_arg`,
+  `traverse_children`, `multicall`, `trailing_var_arg`,
+  `allow_external_subcommands`, deprecation warnings, and `suggest_top`.
+- **Rich Typed Parsers & `Matches` Getters**: strict `Str`, `Int`, `UInt`,
+  `Flt`, `Bool`, `Path`, `KeyVal`, `Duration` (`1h30m`, `500ms`), `ByteSize`
+  (`64MiB`, `512KB`), and `NonEmptyStr` with `get_uint*`, `get_kv`/`get_all_kv`,
+  `get_duration_ms*`, `get_bytes*`, `get_many_flt`, `get_groups`, `indices_of`,
+  `events`, `warnings`, and `ValueSource` provenance.
+- **5 Curated `libcolr` Themes, Categorized Help & Tree**: built-in `default`,
+  `vivid`, `nord`, `catppuccin`, and `monochrome` themes (`effective_theme`),
+  categorized `Global Options:`, custom headings, `CommandGroup` sections,
+  live `[env: KEY=val]`, `Possible values:` help blocks, syntax-highlighted
+  `Examples:` & `Usage:`, styled errors/warnings (`render_warning_styled`),
+  Unicode command hierarchy tree (`render_tree_plain`/`render_tree_styled`),
+  and strict `libcolr::strip_ansi(styled) == plain` parity.
+- **Dynamic & Static Completions + Manpages**: pure `complete_argv` engine,
+  `cmd_with_completion_subcommand`, upgraded `Bash`/`Zsh`/`Fish`/`Oslo`
+  emitters, and categorized `man(7)` roff (`render_manpage` /
+  `render_manpage_for_cmd`).
 
 ## Installation
 
@@ -49,28 +58,31 @@ build.add_dep({
 });
 ```
 
-## Quickstart
+## Quick Start
 
 ```fol
 use libargs: pkg = {"libargs"};
 
 fun build_cli(): libargs::Command = {
-    return libargs::cmd_new("greeter")
-        .with_version("0.1.0")
-        .about("Greet users from the command line")
-        .arg(libargs::flag("verbose").short("v").count(true).global(true).help("Increase verbosity"))
-        .arg(libargs::option("repeat").short("n").int_range(1, 100).default_val("1").env("GREET_REPEAT").help("Repeat count"))
-        .arg(libargs::option("format").possible_values({ "plain", "json" }).default_missing_value("json").help("Output format"))
-        .arg(libargs::positional("name").required(true).value_hint(libargs::ValueHint::Unknown).help("Person to greet"));
+    return libargs::cmd_new("atlas")
+        .with_version("1.0.0")
+        .about("Deploy and inspect services")
+        .theme(libargs::help_theme_vivid())
+        .persistent_arg(libargs::flag("verbose").short("v").count(true).help("Increase verbosity"))
+        .arg(libargs::option("timeout").value_type(libargs::ValueType::Duration).default_val("30s").help("Request timeout"))
+        .arg(libargs::option("limit").value_type(libargs::ValueType::ByteSize).default_val("64MiB").help("Memory ceiling"))
+        .arg(libargs::option("retries").value_type(libargs::ValueType::UInt).default_val("3").help("Retry attempts"))
+        .arg(libargs::positional("target").required(true).help("Service name"));
 };
 
 pro[] main(): int = {
     var cmd: libargs::Command = build_cli();
     when (libargs::run_outcome([bor]cmd)) {
         is(libargs::RunOutcome::Ok(m)) {
-            var who: str = m.get_str_or("name", "world");
-            var times: int = m.get_int_or("repeat", 1);
-            var verbose: bol = m.is_present("verbose");
+            var target: str = m.get_str_or("target", "");
+            var timeout_ms: int = m.get_duration_ms_or("timeout", 30000);
+            var limit_bytes: int = m.get_bytes_or("limit", 67108864);
+            var retries: int = m.get_uint_or("retries", 3);
             return libargs::EXIT_OK;
         }
         is(libargs::RunOutcome::Exit(code)) {
@@ -84,14 +96,14 @@ pro[] main(): int = {
 
 | Module | Responsibility |
 |---|---|
-| `src/lib.fol`, `src/types.fol` | Facade constants (`VERSION`, `EXIT_OK`, `EXIT_USAGE`), canonical types (`ValueHint`, `ParsedEvent`, `DetailedParse`, `RunOutcome`), `thm[exp]` proofs |
-| `src/arg.fol`, `src/command.fol` | Fluent `Arg`, `ArgGroup`, and arena-backed `Command` builders & lookups |
-| `src/value.fol`, `src/validate.fol` | Strict typed value parsers, range/choice predicates, and `validate_spec` linter |
-| `src/parser.fol`, `src/matches.fol` | Pure `parse_argv` / `parse_argv_detailed` engine and `Matches` query API (`get_many_flt`, `indices_of`, `events`) |
-| `src/suggest.fol` | Damerau-Levenshtein (OSA) edit distance and flag/subcommand/choice suggestions |
-| `src/wrap.fol`, `src/help.fol` | SGR-preserving wrapping + `clamp_help_width` proofs; plain (`fun`) and styled (`pro`) help/error renderers |
-| `src/os.fol` | Hosted OS wrappers (`effective_color_mode`, `resolve_color_policy`, `resolve_stderr_color_policy`, `detect_term_width`, `parse_os`, `run_outcome`, `run_or_exit`) |
-| `src/complete.fol`, `src/man.fol` | `Bash`, `Zsh`, `Fish`, `Oslo` completion emitters and `man(7)` roff generators (`render_manpage`, `render_manpage_for_cmd`) |
+| `src/lib.fol`, `src/types.fol` | Facade constants, canonical types (`PossibleValue`, `ArgCondition`, `CommandGroup`, `CompletionCandidate`, `HelpTheme`), `thm[exp]` proofs |
+| `src/arg.fol`, `src/command.fol` | Fluent `PossibleValue`, `Arg`, `ArgGroup`, arena `Command`, Cobra shorthands, and `cmd_with_completion_subcommand` |
+| `src/value.fol`, `src/validate.fol` | Strict typed parsers (`UInt`, `KeyVal`, `Duration`, `ByteSize`, `NonEmptyStr`), unit proofs, and `validate_spec` |
+| `src/parser.fol`, `src/matches.fol` | Pure Clap v4 + Cobra parser (`parse_argv`, `parse_argv_with_prog`) and typed `Matches` query API |
+| `src/suggest.fol` | Damerau-Levenshtein (OSA) edit distance, `suggest_top`, and `suggest_for` synonym tips |
+| `src/wrap.fol`, `src/help.fol` | SGR-preserving wrapping + proofs, 5 `libcolr` themes, categorized help, styled errors/warnings, and Unicode tree |
+| `src/os.fol` | Hosted OS wrappers (`effective_color_mode`, `resolve_*_color_policy`, `parse_os`, `run_outcome`, `run_or_exit`) |
+| `src/complete.fol`, `src/man.fol` | Dynamic `complete_argv`, `Bash`/`Zsh`/`Fish`/`Oslo` emitters, and categorized `man(7)` roff generators |
 
 ## Commands
 
@@ -100,7 +112,7 @@ Build recipes live in `.make.lua` for [oslo](https://github.com/termworks/oslo):
 ```sh
 oslo make fmt       # format all FOL files
 oslo make check     # typecheck and verify all theorems
-oslo make test      # run pure parser, linter, golden help, completion, and manpage suites
+oslo make test      # run all pure parser, linter, theme, completion, and manpage suites
 oslo make verify    # fmt-check + check + test
 oslo make build     # build static library into .fol/install/lib/liblibargs.a
 ```

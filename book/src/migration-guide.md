@@ -1,15 +1,16 @@
 # Migration Guide
 
-This chapter shows how downstream FOL CLIs replace hand-rolled `while (i < argc)`
-loops with declarative `libargs` specifications and `run_outcome`.
+This chapter shows how downstream FOL CLIs adopt `libargs` with Clap v4 + Cobra
+features, `libcolr` themes, typed values, dynamic completions, and tree views.
 
-## Pattern 1: Mutual Exclusion, Bounded Ints & Stdin `-` (`libbash`)
+## Pattern 1: Cobra Shorthands, `arg_required_else_help` & Stdin `-` (`libbash`)
 
 ```fol
 fun build_libbash_cli(): libargs::Command = {
     return libargs::cmd_new("libbash")
         .with_version("0.1.0")
         .about("Bash/POSIX shell parser, linter, and formatter")
+        .theme(libargs::help_theme_nord())
         .arg_required_else_help(true)
         .subcommand(libargs::cmd_new("fmt")
             .alias("format")
@@ -19,14 +20,14 @@ fun build_libbash_cli(): libargs::Command = {
             .arg(libargs::option("indent").value_name("N").int_range(0, 64).default_val("4").help("Spaces per indent level"))
             .arg(libargs::flag("tabs").help("Indent with tabs"))
             .arg(libargs::positional("files").multiple(true).default_val("-").value_type(libargs::ValueType::Path))
-            .arg_group(libargs::group_new("mode").args({ "write", "check" }))
-            .arg_group(libargs::group_new("indent_style").args({ "indent", "tabs" })));
+            .mark_flags_mutually_exclusive({ "write", "check" })
+            .mark_flags_mutually_exclusive({ "indent", "tabs" }));
 };
 ```
 
-Because `ArgGroup` mutual exclusion ignores `ValueSource::Default`, running
-`libbash fmt --tabs` succeeds cleanly even though `--indent` has a default of
-`"4"`, while `libbash fmt --indent 2 --tabs` returns `ArgErrorKind::GroupConflict`.
+Because exclusive groups ignore `ValueSource::Default`, `libbash fmt --tabs`
+succeeds cleanly even though `--indent` defaults to `"4"`, while
+`libbash fmt --indent 2 --tabs` returns `ArgErrorKind::GroupConflict`.
 
 ## Pattern 2: Global Flags, Short Clustering & `stop_at_positional` (`libregx`)
 
@@ -35,9 +36,9 @@ fun build_libregx_cli(): libargs::Command = {
     return libargs::cmd_new("libregx")
         .with_version("0.1.0")
         .about("Pure-FOL regular expression engine")
-        .arg(libargs::flag("ignore-case").short("i").global(true).help("Case-insensitive matching"))
-        .arg(libargs::flag("multiline").short("m").global(true).help("^ and $ match line boundaries"))
-        .arg(libargs::flag("dotall").short("s").global(true).help(". matches newlines"))
+        .persistent_arg(libargs::flag("ignore-case").short("i").help("Case-insensitive matching"))
+        .persistent_arg(libargs::flag("multiline").short("m").help("^ and $ match line boundaries"))
+        .persistent_arg(libargs::flag("dotall").short("s").help(". matches newlines"))
         .subcommand(libargs::cmd_new("replace")
             .about("Replace regex matches")
             .stop_at_positional(true)
@@ -48,29 +49,30 @@ fun build_libregx_cli(): libargs::Command = {
 };
 ```
 
-Both `libregx -ims replace pat -repl file.txt` and
-`libregx replace -ims -- -pat -repl -` parse cleanly with zero manual flag
-loops.
-
-## Pattern 3: Cross-Arg `requires`, `default_missing_value` & `overrides_with` (`libcolr`)
+## Pattern 3: Rich `PossibleValue`, `Duration`, `ByteSize`, `KeyVal` & Conditional Rules
 
 ```fol
-fun build_paint_subcmd(): libargs::Command = {
-    return libargs::cmd_new("paint")
-        .about("Style text with SGR colors and OSC 44xxx extensions")
-        .arg(libargs::positional("text").required(true))
-        .arg(libargs::option("tone").int_range(0, 255))
-        .arg(libargs::option("tone-mode").possible_values({ "oklab", "oklch", "srgb" }).requires("tone"))
-        .arg(libargs::option("color").possible_values({ "auto", "always", "never" }).default_missing_value("always"))
-        .arg(libargs::flag("plain").overrides_with("color"))
-        .arg(libargs::option("style").value_delimiter(",").multiple(true));
+fun build_deploy_subcmd(): libargs::Command = {
+    return libargs::cmd_new("deploy")
+        .about("Deploy service with typed limits and conditional defaults")
+        .arg(libargs::option("mode").ignore_case(true)
+            .possible_value(libargs::possible_val("tls").help("Encrypted HTTPS listener"))
+            .possible_value(libargs::possible_val("plain").help("Unencrypted HTTP listener"))
+            .requires_if("tls", "cert"))
+        .arg(libargs::option("cert").value_hint(libargs::ValueHint::FilePath))
+        .arg(libargs::option("port").value_type(libargs::ValueType::UInt).default_value_if("mode", "tls", "443").default_val("80"))
+        .arg(libargs::option("timeout").value_type(libargs::ValueType::Duration).default_val("1m30s"))
+        .arg(libargs::option("memory").value_type(libargs::ValueType::ByteSize).default_val("256MiB"))
+        .arg(libargs::option("env").short("e").value_type(libargs::ValueType::KeyVal).multiple(true))
+        .arg(libargs::flag("cache").set_false(true).help("Disable build cache"));
 };
 ```
 
-- `--color` without a value binds `"always"`; `--color=never` binds `"never"`.
-- `--color=always --plain` resolves cleanly with `plain` active and `color` cleared.
+Extract strongly typed values with `m.get_uint_or("port", 80)`,
+`m.get_duration_ms_or("timeout", 90000)`, `m.get_bytes_or("memory", 268435456)`,
+`m.get_all_kv("env")`, and `m.get_bool("cache")` (`true` unless `--cache` is passed).
 
-## Pattern 4: Multi-Arg Repeatable Flags, Event Order & Passthrough (`vb`)
+## Pattern 4: Repeatable Multi-Arg Flags, `last(true)` & Event Order (`vb`)
 
 ```fol
 fun build_vb_cli(): libargs::Command = {
@@ -86,30 +88,38 @@ fun build_vb_cli(): libargs::Command = {
 };
 ```
 
-For `vb --unshare-all --ro-bind /usr /usr --rw-bind /tmp /tmp ls -la /usr`:
-- `m.get_groups("ro-bind")` returns `{ { "/usr", "/usr" } }`.
-- `m.events()` and `m.indices_of("ro-bind")` preserve exact CLI ordering between interleaved `--ro-bind` and `--rw-bind` mounts.
-- `m.raw_trailing()` returns `{ "ls", "-la", "/usr" }`.
+- `m.get_groups("ro-bind")` returns each `(SRC, DEST)` pair.
+- `m.events()` and `m.indices_of("ro-bind")` preserve exact CLI order across interleaved flags.
+- `m.raw_trailing()` captures the child command verbatim.
 
-## Pattern 5: Repurposing `-h` & Entrypoint Wiring with `run_outcome` (`syslink`)
-
-```fol
-var start_cmd: libargs::Command = libargs::cmd_new("start")
-    .about("Start the server")
-    .disable_help_short(true)
-    .arg(libargs::option("host").short("h").long("host").default_val("127.0.0.1"))
-    .arg(libargs::option("port").short("p").int_range(1, 65535).default_val("8080"));
-```
-
-Setting `.disable_help_short(true)` frees `-h` for `--host` while keeping
-`--help` active and keeping `validate_spec` clean. In `main()`, dispatch via
-`libargs::run_outcome([bor]cmd)`:
+## Pattern 5: Completions, Command Tree & `run_outcome` Entrypoint
 
 ```fol
+fun build_app(): libargs::Command = {
+    var base: libargs::Command = libargs::cmd_new("mycli")
+        .with_version("1.0.0")
+        .theme(libargs::help_theme_catppuccin())
+        .command_group("core", "Core Commands")
+        .subcommand(libargs::cmd_new("tree").about("Print command hierarchy"));
+    return libargs::cmd_with_completion_subcommand(base);
+};
+
 pro[] main(): int = {
-    var cmd: libargs::Command = build_cli();
+    var cmd: libargs::Command = build_app();
     when (libargs::run_outcome([bor]cmd)) {
-        is(libargs::RunOutcome::Ok(m)) { return run_app([bor]m); }
+        is(libargs::RunOutcome::Ok(m)) {
+            when (m.subcommand_name()) {
+                on (sn) {
+                    if (sn == "tree") {
+                        var pol: libcolr::ColorPolicy = libargs::resolve_color_policy(libargs::ColorMode::Auto);
+                        var th: libargs::HelpTheme = libargs::effective_theme([bor]cmd, 0);
+                        var _w: str = std::io::write(libargs::render_tree_styled([bor]cmd, [bor]th, [bor]pol));
+                    };
+                }
+                * { }
+            };
+            return libargs::EXIT_OK;
+        }
         is(libargs::RunOutcome::Exit(code)) { return code; }
     };
 };

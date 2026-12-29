@@ -1,92 +1,89 @@
-# Styling, Help & OS Integration
+# Themes, Categorized Help, Tree & OS Integration
 
 `libargs` separates pure plain-text rendering (`fun[exp]`) from terminal-styled
-rendering (`pro[exp]` via `libcolr`) while enforcing the strict invariant:
+rendering (`pro[exp]` via `libcolr`) while enforcing the strict invariant across
+**all 5 built-in themes** and all renderers (help, errors, warnings, and tree):
 
 ```fol
 libcolr::strip_ansi(styled) == plain
 ```
 
-## Help Sections & Wrapping
+## Five Curated `libcolr` Themes
 
-`render_help_plain(cmd[bor], cmd_id, cfg[bor])`,
-`render_help_styled(cmd[bor], cmd_id, cfg[bor], pol[bor])`, and the convenience
-wrapper `render_help_for_path_styled(cmd[bor], cmd_id, long_mode, width, pol[bor])`
-emit the following sections, omitting any section that has no visible entries:
+`HelpTheme` provides 13 semantic `libcolr::Style` slots (`header`, `literal`,
+`placeholder`, `meta`, `error`, `tip`, `banner`, `meta_value`, `description`,
+`example_cmd`, `example_comment`, `error_subject`, `warning`) and auto-degrades
+gracefully from truecolor to ANSI-256 / ANSI-16 / plain via `libcolr::ColorPolicy`:
 
-1. **Header**: `<name> <version>` (honoring per-node `.with_version(...)`),
-   optional `author` (in `--help` mode), and `about` (`long_about` in `--help`
-   mode).
-2. **`Usage:`**: auto-generated from required options, `[OPTIONS]`, positionals,
-   and child subcommands (or `usage_override`).
-3. **`Arguments:`**: visible positionals (`<REQ>`, `[OPT]`, `[VAR]...`) with
-   inline `[default: ...]`, `[env: ...]`, `[possible values: ...]`, and
-   `(required)`.
-4. **`Options:`**: visible local + inherited global flags/options (displaying
-   `--[no-]<long>` for negatable flags and `[aliases: ...]` for arg aliases),
-   plus auto `-h, --help` (respecting `disable_help_short` / `disable_help_flag`)
-   and per-node `-V, --version` when `version_text` is non-empty and
-   `!disable_version_flag`.
-5. **`Commands:`**: visible child subcommands (filtering out `.hidden(true)`
-   subcommands and showing `[aliases: ...]`) plus auto `help`.
-6. **`Environment:`**: summary of all visible arguments bound to `.env(...)`.
-7. **`Examples:`** & **`after_help`**: indented example lines and footer note.
+| Constructor | Style |
+|---|---|
+| `help_theme_default()` | Clean ANSI-16 palette suited for both light and dark terminals |
+| `help_theme_vivid()` | High-contrast truecolor palette (emerald, electric sky, warm gold, coral) |
+| `help_theme_nord()` | Arctic Nord truecolor palette (frost blues, aurora accents, snow banner) |
+| `help_theme_catppuccin()` | Catppuccin Mocha truecolor palette (mauve, blue, teal, peach, pink) |
+| `help_theme_monochrome()` | Pure typographic attributes (bold, italic, dim, underline) with zero RGB |
+
+Attach a theme to any command or subcommand with `.theme(libargs::help_theme_nord())`.
+`libargs::effective_theme(cmd[bor], cmd_id)` walks `cmd_id -> root` and returns
+the nearest custom theme (falling back to `help_theme_default()`).
+
+## Categorized Help Layout & Live Env Values
+
+Four help renderers share identical layout logic:
+- `render_help_plain(cmd[bor], cmd_id, cfg[bor])` / `render_help_plain_with_env(cmd[bor], cmd_id, cfg[bor], env[bor])`
+- `render_help_styled(cmd[bor], cmd_id, cfg[bor], pol[bor])` / `render_help_styled_with_env(cmd[bor], cmd_id, cfg[bor], env[bor], pol[bor])`
+- `render_help_for_path_styled(cmd[bor], cmd_id, long_mode, width, pol[bor])` (automatically uses `effective_theme`)
+
+Sections emitted (omitting any empty section):
+1. **Header & `before_help` / `before_long_help`**: styled banner (`<path> <version>`),
+   author (`--help`), `about`/`long_about`, and intro notes.
+2. **`Usage:`**: syntax-highlighted required options, `[OPTIONS]`, positionals,
+   and subcommand slot (honoring `subcommand_value_name`, e.g. `[ACTION]`).
+3. **`Arguments:`**: visible positionals stably sorted by `display_order`.
+4. **Categorized Options** (each stably sorted by `display_order`):
+   - `Options:` — local options without a custom `help_heading` plus auto `-h`/`--help` and `-V`/`--version`.
+   - `<help_heading>:` — custom heading sections in order of first appearance.
+   - `Global Options:` — on subcommands (`cmd_id > 0`), inherited ancestor globals without a custom heading (Cobra style).
+   - Displays `--[no-]<long>`, `[aliases: ...]`, `(required)`, `[default: ...]`,
+     `[env: KEY=val]` (when present in `env` and `!hide_env_values`), and
+     indented `Possible values:` descriptions in `long_mode` (honoring
+     `hide_default_value`, `hide_env`, `hide_env_values`, `hide_possible_values`).
+   - Hidden and deprecated items are omitted by default and tagged `[deprecated: ...]`
+     when `cfg.show_hidden == true`.
+5. **Categorized Commands**: each non-empty `CommandGroup` renders under
+   `<cg.title>:`; remaining visible subcommands (+ auto `help`) render under
+   `subcommand_help_heading`, `Additional Commands:`, or `Commands:`.
+6. **`Environment:`**, syntax-highlighted **`Examples:`** (`# comments`, `$`,
+   flags, `<placeholders>`, commands), and **`after_help` / `after_long_help`**.
 
 ### ANSI-Aware Wrapping & Proofs (`src/wrap.fol`)
 
-- Column padding and `wrap_text` measure every token with `libcolr::visible_len`,
-  closing active SGR sequences (`\e[0m`) at line breaks and reopening them on
-  continuation lines so styled output wraps cleanly without bleeding color into
-  left-column indentation.
-- `clamp_help_width` is formally verified by `clamp_help_width_bounds`
-  (`40 <= clamp_help_width(w) <= 160`) and `clamp_help_width_default`
-  (`clamp_help_width(0) == 80`).
+- `wrap_text` measures visible columns with `libcolr::visible_len` and closes
+  (`\e[0m`) and reopens active SGR sequences across line breaks.
+- `clamp_help_width_bounds` and `clamp_help_width_default` formally prove
+  `40 <= clamp_help_width(w) <= 160` and `clamp_help_width(0) == 80`.
 
-## Error Diagnostics & Typo Suggestions
+## Styled Errors, Warnings & Unicode Command Tree
 
-`render_error_plain([bor]err)`, `render_error_styled([bor]err, [bor]pol)`, and
-`render_error_styled_with_theme([bor]err, [bor]theme, [bor]pol)` format
-structured `ArgError` values:
-
-```text
-error: unexpected argument '--indnt' found
-
-  tip: a similar argument exists: '--indent'
-
-Usage: libbash fmt [OPTIONS] [FILES]...
-
-For more information, try '--help'.
-```
-
-Typo suggestions are computed purely in `src/suggest.fol` via Damerau-Levenshtein
-(Optimal String Alignment) distance with length-delta pruning and unit
-transposition cost across visible flags (including globals, aliases,
-`--no-<long>` negatables, and single-dash tips such as `-H` -> `-h`, `-v` ->
-`-V`, `-indnt` -> `--indent`), visible subcommands, and `possible_values`.
-
-## Customizing `HelpTheme` and `HelpConfig`
-
-```fol
-var[mut] cfg: libargs::HelpConfig = libargs::help_config_default();
-cfg.width = 100;
-cfg.long_mode = true;
-cfg.theme.header = libcolr::style_default().yellow().bold().underline();
-
-var pol: libcolr::ColorPolicy = libcolr::policy_truecolor();
-var styled_help: str = libargs::render_help_styled([bor]cmd, 0, [bor]cfg, [bor]pol);
-var styled_err: str  = libargs::render_error_styled_with_theme([bor]err, [bor]cfg.theme, [bor]pol);
-```
+- `render_error_plain([bor]err)` / `render_error_styled([bor]err, [bor]pol)` /
+  `render_error_styled_with_theme([bor]err, [bor]theme, [bor]pol)` highlight
+  quoted subjects (`'--prto'`, `'xml'`) with `theme.error_subject`, colorize
+  `Usage:`, and format both single and multi-candidate `did you mean ...` tips.
+- `render_warning_plain(msg)` and `render_warning_styled(msg, [bor]theme, [bor]pol)`
+  format deprecation/runtime warnings cleanly (deduplicating any leading
+  `"warning: "` prefix).
+- `render_tree_plain([bor]cmd)` and `render_tree_styled([bor]cmd, [bor]theme, [bor]pol)`
+  render the full visible command hierarchy with Unicode box connectors
+  (`├──`, `└──`, `│`), sorted by `display_order`, with aliases and `about`
+  descriptions.
 
 ## Hosted OS Wrappers (`src/os.fol`)
 
 | Routine | Behavior |
 |---|---|
-| `effective_color_mode(cmd[bor], cmd_id)` | Pure `fun[exp]` walking from `cmd_id` to root; first non-`Auto` `ColorMode` wins |
-| `resolve_color_policy(mode)` | Evaluates `ColorMode` against stdout TTY and `NO_COLOR`/`CLICOLOR`/`CLICOLOR_FORCE`/`FORCE_COLOR`/`TERM` |
-| `resolve_stderr_color_policy(mode)` | Same policy resolution evaluated against stderr TTY (`std::term::isatty(2)`) |
-| `detect_term_width(override)` | Precedence: explicit override > `$COLUMNS` > `std::term::tty_size(STDOUT)` > `80`, clamped `40..160` |
-| `collect_os_argv()` | Collects `std::os::arg(1..argc-1)`, skipping `argv[0]` |
-| `collect_os_env(cmd[bor])` | Reads non-empty process env vars referenced by any arg in `cmd` |
-| `parse_os(cmd[bor])` | Collects OS argv/env, parses via `parse_argv_detailed`, and renders styled help for the matched command path |
-| `parse_os_with_policy(cmd[bor], pol[bor])` | Same as `parse_os`, using an explicit `libcolr::ColorPolicy` |
-| `run_outcome(cmd[bor])` / `run_or_exit(cmd[bor])` | Prints styled help/version to stdout or stderr-policy-styled error to stderr; returns `RunOutcome::Ok(Matches)` or `RunOutcome::Exit(code)` (`0` or `2`) |
+| `effective_color_mode(cmd[bor], cmd_id)` | Pure `fun[exp]` walking `cmd_id -> root`; first non-`Auto` wins |
+| `resolve_color_policy(mode)` / `resolve_stderr_color_policy(mode)` | Evaluates `ColorMode` against stdout / stderr (`isatty(2)`) and `NO_COLOR`/`CLICOLOR`/`CLICOLOR_FORCE`/`FORCE_COLOR` |
+| `detect_term_width(override)` | Override > `$COLUMNS` > `tty_size(STDOUT)` > `80`, clamped `40..160` |
+| `collect_os_argv()` / `collect_os_env(cmd[bor])` | Collects `argv[1..]` and referenced non-empty process env vars |
+| `parse_os(cmd[bor])` / `parse_os_with_policy(cmd[bor], pol[bor])` | Parses with `argv[0]` (`multicall`), live env, and `effective_theme` styled help |
+| `run_outcome(cmd[bor])` / `run_or_exit(cmd[bor])` | Prints styled help/version (stdout), styled deprecation warnings & errors (stderr); returns `RunOutcome::Ok(Matches)` or `RunOutcome::Exit(code)` |
