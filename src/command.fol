@@ -1,4 +1,4 @@
-// Fluent Command builder, arena subcommand rebasing, and tree lookup helpers.
+// Fluent Command builder, arena subcommand rebasing, Cobra shorthands, and tree lookups.
 
 fun command_node_new(name: str): CommandNode = {
     return {
@@ -9,10 +9,21 @@ fun command_node_new(name: str): CommandNode = {
         hidden = false,
         about_text = "",
         long_about_text = "",
+        before_help_text = "",
+        before_long_help_text = "",
         version_text = "",
+        long_version_text = "",
         author_text = "",
         usage_override = "",
         after_help_text = "",
+        after_long_help_text = "",
+        subcommand_help_heading = "",
+        subcommand_value_name = "",
+        display_order = 999,
+        deprecated_msg = "",
+        suggest_for = {},
+        command_groups = {},
+        group_id = "",
         examples = {},
         args = {},
         groups = {},
@@ -23,11 +34,22 @@ fun command_node_new(name: str): CommandNode = {
         allow_external_subcommands = false,
         trailing_var_arg = false,
         stop_at_positional = false,
+        infer_subcommands = false,
+        infer_long_args = false,
+        subcommand_negates_reqs = false,
+        args_conflicts_with_subcommands = false,
+        subcommand_precedence_over_arg = false,
+        traverse_children = false,
+        multicall = false,
         disable_help_flag = false,
         disable_help_short = false,
         disable_version_flag = false,
         help_width = 0,
         color_mode = ColorMode::Auto,
+        has_custom_theme = false,
+        custom_theme = help_theme_default(),
+        pos_min_args = 0 - 1,
+        pos_max_args = 0 - 1,
     };
 };
 
@@ -61,9 +83,27 @@ fun[exp] (Command)long_about(text: str): Command = {
     return c;
 };
 
+fun[exp] (Command)before_help(text: str): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].before_help_text = text;
+    return c;
+};
+
+fun[exp] (Command)before_long_help(text: str): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].before_long_help_text = text;
+    return c;
+};
+
 fun[exp] (Command)with_version(ver: str): Command = {
     var[mut] c: Command = self;
     c.nodes[0].version_text = ver;
+    return c;
+};
+
+fun[exp] (Command)long_version(ver: str): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].long_version_text = ver;
     return c;
 };
 
@@ -85,6 +125,58 @@ fun[exp] (Command)after_help(text: str): Command = {
     return c;
 };
 
+fun[exp] (Command)after_long_help(text: str): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].after_long_help_text = text;
+    return c;
+};
+
+fun[exp] (Command)subcommand_help_heading(title: str): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].subcommand_help_heading = title;
+    return c;
+};
+
+fun[exp] (Command)subcommand_value_name(name: str): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].subcommand_value_name = name;
+    return c;
+};
+
+fun[exp] (Command)display_order(ord: int): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].display_order = ord;
+    return c;
+};
+
+fun[exp] (Command)deprecated(msg: str): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].deprecated_msg = msg;
+    return c;
+};
+
+fun[exp] (Command)suggest_for(names: vec[str]): Command = {
+    var[mut] c: Command = self;
+    var[mut] i: int = 0;
+    while (i < .len(names)) {
+        c.nodes[0].suggest_for.push(names[i]);
+        i = i + 1;
+    };
+    return c;
+};
+
+fun[exp] (Command)command_group(id: str, title: str): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].command_groups.push({ id = id, title = title });
+    return c;
+};
+
+fun[exp] (Command)group(group_id: str): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].group_id = group_id;
+    return c;
+};
+
 fun[exp] (Command)example(line: str): Command = {
     var[mut] c: Command = self;
     c.nodes[0].examples.push(line);
@@ -94,6 +186,14 @@ fun[exp] (Command)example(line: str): Command = {
 fun[exp] (Command)arg(a: Arg): Command = {
     var[mut] c: Command = self;
     c.nodes[0].args.push(a);
+    return c;
+};
+
+fun[exp] (Command)persistent_arg(a: Arg): Command = {
+    var[mut] c: Command = self;
+    var[mut] g: Arg = a;
+    g.global = true;
+    c.nodes[0].args.push(g);
     return c;
 };
 
@@ -167,6 +267,48 @@ fun[exp] (Command)stop_at_positional(enable: bol): Command = {
     return c;
 };
 
+fun[exp] (Command)infer_subcommands(enable: bol): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].infer_subcommands = enable;
+    return c;
+};
+
+fun[exp] (Command)infer_long_args(enable: bol): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].infer_long_args = enable;
+    return c;
+};
+
+fun[exp] (Command)subcommand_negates_reqs(enable: bol): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].subcommand_negates_reqs = enable;
+    return c;
+};
+
+fun[exp] (Command)args_conflicts_with_subcommands(enable: bol): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].args_conflicts_with_subcommands = enable;
+    return c;
+};
+
+fun[exp] (Command)subcommand_precedence_over_arg(enable: bol): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].subcommand_precedence_over_arg = enable;
+    return c;
+};
+
+fun[exp] (Command)traverse_children(enable: bol): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].traverse_children = enable;
+    return c;
+};
+
+fun[exp] (Command)multicall(enable: bol): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].multicall = enable;
+    return c;
+};
+
 fun[exp] (Command)help_width(cols: int): Command = {
     var[mut] c: Command = self;
     c.nodes[0].help_width = cols;
@@ -176,6 +318,13 @@ fun[exp] (Command)help_width(cols: int): Command = {
 fun[exp] (Command)color_mode(mode: ColorMode): Command = {
     var[mut] c: Command = self;
     c.nodes[0].color_mode = mode;
+    return c;
+};
+
+fun[exp] (Command)theme(t: HelpTheme): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].has_custom_theme = true;
+    c.nodes[0].custom_theme = t;
     return c;
 };
 
@@ -194,6 +343,74 @@ fun[exp] (Command)disable_help_short(disable: bol): Command = {
 fun[exp] (Command)disable_version_flag(disable: bol): Command = {
     var[mut] c: Command = self;
     c.nodes[0].disable_version_flag = disable;
+    return c;
+};
+
+// Cobra-style flag constraint and positional count shorthands.
+fun[exp] (Command)mark_flags_mutually_exclusive(ids: vec[str]): Command = {
+    var[mut] c: Command = self;
+    var gid: str = "mutex_" + std::fmt::int_to_str(.len(c.nodes[0].groups));
+    c.nodes[0].groups.push(group_new(gid).args(ids).multiple(false));
+    return c;
+};
+
+fun[exp] (Command)mark_flags_one_required(ids: vec[str]): Command = {
+    var[mut] c: Command = self;
+    var gid: str = "one_req_" + std::fmt::int_to_str(.len(c.nodes[0].groups));
+    c.nodes[0].groups.push(group_new(gid).args(ids).required(true).multiple(true));
+    return c;
+};
+
+fun[exp] (Command)mark_flags_required_together(ids: vec[str]): Command = {
+    var[mut] c: Command = self;
+    var n: int = .len(ids);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var aidx: int = cmd_find_arg_by_id([bor]c.nodes[0], ids[i]);
+        if (aidx >= 0) {
+            var[mut] k: int = 0;
+            while (k < n) {
+                if (k != i and not str_vec_contains([bor]c.nodes[0].args[aidx].requires, ids[k])) {
+                    c.nodes[0].args[aidx].requires.push(ids[k]);
+                };
+                k = k + 1;
+            };
+        };
+        i = i + 1;
+    };
+    return c;
+};
+
+fun[exp] (Command)exact_args(n: int): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].pos_min_args = n;
+    c.nodes[0].pos_max_args = n;
+    return c;
+};
+
+fun[exp] (Command)min_args(n: int): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].pos_min_args = n;
+    return c;
+};
+
+fun[exp] (Command)max_args(n: int): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].pos_max_args = n;
+    return c;
+};
+
+fun[exp] (Command)range_args(lo: int, hi: int): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].pos_min_args = lo;
+    c.nodes[0].pos_max_args = hi;
+    return c;
+};
+
+fun[exp] (Command)no_args(): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].pos_min_args = 0;
+    c.nodes[0].pos_max_args = 0;
     return c;
 };
 

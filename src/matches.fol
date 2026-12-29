@@ -53,6 +53,20 @@ fun[exp] (Matches[bor])get_int_or(id: str, fallback: int): int = {
     };
 };
 
+fun[exp] (Matches[bor])get_uint(id: str): opt[int] = {
+    when (self.get_str(id)) {
+        on (v) { return parse_uint_strict(v); }
+        * { return nil; }
+    };
+};
+
+fun[exp] (Matches[bor])get_uint_or(id: str, fallback: int): int = {
+    when (self.get_uint(id)) {
+        on (v) { return v; }
+        * { return fallback; }
+    };
+};
+
 fun[exp] (Matches[bor])get_flt(id: str): opt[flt] = {
     when (self.get_str(id)) {
         on (v) { return parse_flt_strict(v); }
@@ -62,6 +76,56 @@ fun[exp] (Matches[bor])get_flt(id: str): opt[flt] = {
 
 fun[exp] (Matches[bor])get_flt_or(id: str, fallback: flt): flt = {
     when (self.get_flt(id)) {
+        on (v) { return v; }
+        * { return fallback; }
+    };
+};
+
+fun[exp] (Matches[bor])get_kv(id: str): opt[EnvPair] = {
+    when (self.get_str(id)) {
+        on (v) { return parse_key_val(v); }
+        * { return nil; }
+    };
+};
+
+fun[exp] (Matches[bor])get_all_kv(id: str): vec[EnvPair] = {
+    var raw: vec[str] = self.get_many(id);
+    var n: int = .len(raw);
+    var[mut] out: vec[EnvPair] = {};
+    var[mut] i: int = 0;
+    while (i < n) {
+        when (parse_key_val(raw[i])) {
+            on (kv) { out.push(kv); }
+            * { }
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] (Matches[bor])get_duration_ms(id: str): opt[int] = {
+    when (self.get_str(id)) {
+        on (v) { return parse_duration_ms(v); }
+        * { return nil; }
+    };
+};
+
+fun[exp] (Matches[bor])get_duration_ms_or(id: str, fallback: int): int = {
+    when (self.get_duration_ms(id)) {
+        on (v) { return v; }
+        * { return fallback; }
+    };
+};
+
+fun[exp] (Matches[bor])get_bytes(id: str): opt[int] = {
+    when (self.get_str(id)) {
+        on (v) { return parse_byte_size(v); }
+        * { return nil; }
+    };
+};
+
+fun[exp] (Matches[bor])get_bytes_or(id: str, fallback: int): int = {
+    when (self.get_bytes(id)) {
         on (v) { return v; }
         * { return fallback; }
     };
@@ -151,6 +215,23 @@ fun[exp] (Matches[bor])indices_of(id: str): vec[int] = {
 fun[exp] (Matches[bor])events(): vec[ParsedEvent] = {
     if (self.cursor < 0 or self.cursor >= .len(self.frames)) { return {}; };
     return self.frames[self.cursor].events;
+};
+
+// Collect warnings emitted on the active frame and any nested matched subcommand frames.
+fun[exp] (Matches[bor])warnings(): vec[str] = {
+    if (self.cursor < 0 or self.cursor >= .len(self.frames)) { return {}; };
+    var[mut] out: vec[str] = {};
+    var[mut] f: int = self.cursor;
+    while (f < .len(self.frames)) {
+        var ws: vec[str] = self.frames[f].warnings;
+        var[mut] i: int = 0;
+        while (i < .len(ws)) {
+            out.push(ws[i]);
+            i = i + 1;
+        };
+        f = f + 1;
+    };
+    return out;
 };
 
 fun[exp] (Matches[bor])value_source(id: str): ValueSource = {

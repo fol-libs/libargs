@@ -1,4 +1,4 @@
-// Static Command specification linter checking naming, collisions, arity, defaults, ranges, and references.
+// Static Command specification linter checking naming, collisions, arity, defaults, groups, and references.
 
 fun[exp] is_valid_short_str(s: str): bol = {
     if (.len(s) != 1) { return false; };
@@ -28,14 +28,35 @@ fun str_vec_contains(xs[bor]: vec[str], target: str): bol = {
     return false;
 };
 
+fun group_list_has_id(groups[bor]: vec[ArgGroup], id: str): bol = {
+    var n: int = .len(groups);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (groups[i].id == id) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+fun cmd_group_list_has_id(groups[bor]: vec[CommandGroup], id: str): bol = {
+    var n: int = .len(groups);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (groups[i].id == id) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
 fun make_issue(path: str, arg_id: str, msg: str): SpecIssue = {
     return { command_path = path, arg_id = arg_id, message = msg };
 };
 
 fun check_static_value(a[bor]: Arg, raw: str): str = {
     var k_flag: ArgKind = ArgKind::Flag;
+    var k_sf: ArgKind = ArgKind::SetFalse;
     var k_cnt: ArgKind = ArgKind::Count;
-    if (arg_kind_eq([bor]a.kind, [bor]k_flag)) {
+    if (arg_kind_eq([bor]a.kind, [bor]k_flag) or arg_kind_eq([bor]a.kind, [bor]k_sf)) {
         when (parse_bool_strict(raw)) {
             on (_bv) { return ""; }
             * { return "invalid boolean default '" + raw + "'"; }
@@ -69,6 +90,16 @@ fun check_static_value(a[bor]: Arg, raw: str): str = {
                     * { return "invalid integer default '" + piece + "'"; }
                 };
             }
+            is(ValueType::UInt) {
+                when (parse_uint_strict(piece)) {
+                    on (uv) {
+                        if (not check_int_range(a, uv)) {
+                            return "default '" + piece + "' is out of int_range";
+                        };
+                    }
+                    * { return "invalid unsigned integer default '" + piece + "'"; }
+                };
+            }
             is(ValueType::Flt) {
                 when (parse_flt_strict(piece)) {
                     on (fv) {
@@ -83,6 +114,29 @@ fun check_static_value(a[bor]: Arg, raw: str): str = {
                 when (parse_bool_strict(piece)) {
                     on (_bv) { }
                     * { return "invalid boolean default '" + piece + "'"; }
+                };
+            }
+            is(ValueType::KeyVal) {
+                when (parse_key_val(piece)) {
+                    on (_kv) { }
+                    * { return "invalid key=value default '" + piece + "'"; }
+                };
+            }
+            is(ValueType::Duration) {
+                when (parse_duration_ms(piece)) {
+                    on (_ms) { }
+                    * { return "invalid duration default '" + piece + "'"; }
+                };
+            }
+            is(ValueType::ByteSize) {
+                when (parse_byte_size(piece)) {
+                    on (_bs) { }
+                    * { return "invalid byte size default '" + piece + "'"; }
+                };
+            }
+            is(ValueType::NonEmptyStr) {
+                if (not check_non_empty(piece)) {
+                    return "non-empty string default must not be empty";
                 };
             }
             is(ValueType::Str) { }
@@ -107,6 +161,7 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
 
     var k_pos: ArgKind = ArgKind::Positional;
     var k_flag: ArgKind = ArgKind::Flag;
+    var k_sf: ArgKind = ArgKind::SetFalse;
     var k_cnt: ArgKind = ArgKind::Count;
     var[mut] nid: int = 0;
     while (nid < node_count) {
@@ -116,7 +171,36 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
             issues.push(make_issue(path, "", "command name must not be empty"));
         };
 
-        // Check duplicate child subcommand names and aliases.
+        // Check Cobra positional count bounds.
+        if (node.pos_min_args < (0 - 1)) {
+            issues.push(make_issue(path, "", "pos_min_args must be >= -1"));
+        };
+        if (node.pos_max_args < (0 - 1)) {
+            issues.push(make_issue(path, "", "pos_max_args must be >= -1"));
+        };
+        if (node.pos_min_args >= 0 and node.pos_max_args >= 0 and node.pos_min_args > node.pos_max_args) {
+            issues.push(make_issue(path, "", "pos_min_args exceeds pos_max_args"));
+        };
+
+        // Check CommandGroup definitions on this node.
+        var[mut] seen_cgroups: vec[str] = {};
+        var[mut] cgi: int = 0;
+        while (cgi < .len(node.command_groups)) {
+            var cg: CommandGroup = node.command_groups[cgi];
+            if (.len(cg.id) == 0) {
+                issues.push(make_issue(path, "", "command group id must not be empty"));
+            } else if (str_vec_contains([bor]seen_cgroups, cg.id)) {
+                issues.push(make_issue(path, cg.id, "duplicate command group id '" + cg.id + "'"));
+            } else {
+                seen_cgroups.push(cg.id);
+            };
+            if (.len(cg.title) == 0) {
+                issues.push(make_issue(path, cg.id, "command group title must not be empty"));
+            };
+            cgi = cgi + 1;
+        };
+
+        // Check duplicate child subcommand names, aliases, and parent CommandGroup references.
         var[mut] seen_children: vec[str] = {};
         var cn: int = .len(node.child_ids);
         var[mut] ci: int = 0;
@@ -125,13 +209,14 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
             if (cid < 0 or cid >= node_count) {
                 issues.push(make_issue(path, "", "subcommand index out of bounds"));
             } else {
-                var cname: str = cmd.nodes[cid].name;
+                var child: CommandNode = cmd.nodes[cid];
+                var cname: str = child.name;
                 if (str_vec_contains([bor]seen_children, cname)) {
                     issues.push(make_issue(path, cname, "duplicate subcommand name '" + cname + "'"));
                 } else {
                     seen_children.push(cname);
                 };
-                var cals: vec[str] = cmd.nodes[cid].aliases;
+                var cals: vec[str] = child.aliases;
                 var[mut] cal_i: int = 0;
                 while (cal_i < .len(cals)) {
                     var cal: str = cals[cal_i];
@@ -143,6 +228,9 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
                         seen_children.push(cal);
                     };
                     cal_i = cal_i + 1;
+                };
+                if (.len(child.group_id) > 0 and not cmd_group_list_has_id([bor]node.command_groups, child.group_id)) {
+                    issues.push(make_issue(path, cname, "subcommand '" + cname + "' references unknown command group '" + child.group_id + "'"));
                 };
             };
             ci = ci + 1;
@@ -198,7 +286,10 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
             if (not arity_valid(a.min_args, a.max_args)) {
                 issues.push(make_issue(path, a.id, "invalid num_args bounds"));
             };
-            if ((arg_kind_eq([bor]a.kind, [bor]k_flag) or arg_kind_eq([bor]a.kind, [bor]k_cnt)) and a.min_args > 0) {
+            var is_flag_like: bol = arg_kind_eq([bor]a.kind, [bor]k_flag)
+            or arg_kind_eq([bor]a.kind, [bor]k_sf)
+            or arg_kind_eq([bor]a.kind, [bor]k_cnt);
+            if (is_flag_like and a.min_args > 0) {
                 issues.push(make_issue(path, a.id, "flag or count argument must have min_args == 0"));
             };
             if (a.has_int_range and a.int_min > a.int_max) {
@@ -206,6 +297,38 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
             };
             if (a.has_flt_range and a.flt_min > a.flt_max) {
                 issues.push(make_issue(path, a.id, "inverted flt_range bounds"));
+            };
+
+            // Validate rich PossibleValue names and aliases.
+            var[mut] seen_pvs: vec[str] = {};
+            var[mut] pvi: int = 0;
+            while (pvi < .len(a.rich_possible_values)) {
+                var pv: PossibleValue = a.rich_possible_values[pvi];
+                var pv_key: str = pv.name;
+                var[mut] norm_pv: str = pv_key;
+                if (a.ignore_case) { norm_pv = std::strn::to_lower(norm_pv); };
+                if (.len(pv_key) == 0) {
+                    issues.push(make_issue(path, a.id, "possible value name must not be empty"));
+                } else if (str_vec_contains([bor]seen_pvs, norm_pv)) {
+                    issues.push(make_issue(path, a.id, "duplicate possible value '" + pv_key + "'"));
+                } else {
+                    seen_pvs.push(norm_pv);
+                };
+                var[mut] pva_i: int = 0;
+                while (pva_i < .len(pv.aliases)) {
+                    var pva: str = pv.aliases[pva_i];
+                    var[mut] norm_a: str = pva;
+                    if (a.ignore_case) { norm_a = std::strn::to_lower(norm_a); };
+                    if (.len(pva) == 0) {
+                        issues.push(make_issue(path, a.id, "possible value alias must not be empty"));
+                    } else if (str_vec_contains([bor]seen_pvs, norm_a)) {
+                        issues.push(make_issue(path, a.id, "duplicate possible value alias '" + pva + "'"));
+                    } else {
+                        seen_pvs.push(norm_a);
+                    };
+                    pva_i = pva_i + 1;
+                };
+                pvi = pvi + 1;
             };
 
             if (a.has_default) {
@@ -219,6 +342,9 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
 
             var is_pos: bol = arg_kind_eq([bor]a.kind, [bor]k_pos);
             if (is_pos) {
+                if (a.require_equals) {
+                    issues.push(make_issue(path, a.id, "positional argument cannot set require_equals(true)"));
+                };
                 if (seen_variadic_pos) {
                     issues.push(make_issue(path, a.id, "positional '" + a.id + "' appears after variadic positional"));
                 };
@@ -228,6 +354,9 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
                 if (not a.required) { seen_optional_pos = true; };
                 if (a.multiple or a.max_args == 0 - 1) { seen_variadic_pos = true; };
             } else {
+                if (a.last) {
+                    issues.push(make_issue(path, a.id, "non-positional argument cannot set last(true)"));
+                };
                 if (.len(a.short_name) == 0 and .len(a.long_name) == 0) {
                     issues.push(make_issue(path, a.id, "flag or option must specify a short or long name"));
                 };
@@ -367,10 +496,70 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
                 ovi = ovi + 1;
             };
 
+            var[mut] ci_if: int = 0;
+            while (ci_if < .len(a.requires_ifs)) {
+                var tid: str = a.requires_ifs[ci_if].target_id;
+                if (tid == a.id) {
+                    issues.push(make_issue(path, a.id, "requires_if cannot target itself"));
+                } else if (not arg_list_has_id([bor]eff_args, tid)) {
+                    issues.push(make_issue(path, a.id, "dangling requires_if target '" + tid + "'"));
+                };
+                ci_if = ci_if + 1;
+            };
+
+            var[mut] ui_any: int = 0;
+            while (ui_any < .len(a.required_unless_any)) {
+                var tid: str = a.required_unless_any[ui_any];
+                if (tid == a.id) {
+                    issues.push(make_issue(path, a.id, "required_unless_present cannot target itself"));
+                } else if (not arg_list_has_id([bor]eff_args, tid)) {
+                    issues.push(make_issue(path, a.id, "dangling required_unless_present target '" + tid + "'"));
+                };
+                ui_any = ui_any + 1;
+            };
+
+            var[mut] ui_all: int = 0;
+            while (ui_all < .len(a.required_unless_all)) {
+                var tid: str = a.required_unless_all[ui_all];
+                if (tid == a.id) {
+                    issues.push(make_issue(path, a.id, "required_unless_present_all cannot target itself"));
+                } else if (not arg_list_has_id([bor]eff_args, tid)) {
+                    issues.push(make_issue(path, a.id, "dangling required_unless_present_all target '" + tid + "'"));
+                };
+                ui_all = ui_all + 1;
+            };
+
+            var[mut] rie_i: int = 0;
+            while (rie_i < .len(a.required_if_eqs)) {
+                var tid: str = a.required_if_eqs[rie_i].target_id;
+                if (tid == a.id) {
+                    issues.push(make_issue(path, a.id, "required_if_eq cannot target itself"));
+                } else if (not arg_list_has_id([bor]eff_args, tid)) {
+                    issues.push(make_issue(path, a.id, "dangling required_if_eq target '" + tid + "'"));
+                };
+                rie_i = rie_i + 1;
+            };
+
+            var[mut] dvi_i: int = 0;
+            while (dvi_i < .len(a.default_value_ifs)) {
+                var cond: ArgCondition = a.default_value_ifs[dvi_i];
+                var tid: str = cond.target_id;
+                if (tid == a.id) {
+                    issues.push(make_issue(path, a.id, "default_value_if cannot target itself"));
+                } else if (not arg_list_has_id([bor]eff_args, tid)) {
+                    issues.push(make_issue(path, a.id, "dangling default_value_if target '" + tid + "'"));
+                };
+                var cderr: str = check_static_value([bor]a, cond.result_val);
+                if (.len(cderr) > 0) {
+                    issues.push(make_issue(path, a.id, "default_value_if: " + cderr));
+                };
+                dvi_i = dvi_i + 1;
+            };
+
             ai = ai + 1;
         };
 
-        // Validate ArgGroup definitions and member IDs.
+        // Validate ArgGroup definitions, member IDs, and group-level conflicts/requires.
         var[mut] seen_groups: vec[str] = {};
         var gn: int = .len(node.groups);
         var[mut] gi: int = 0;
@@ -400,6 +589,26 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
                     issues.push(make_issue(path, g.id, "group '" + g.id + "' references unknown argument '" + mid + "'"));
                 };
                 gmi = gmi + 1;
+            };
+            var[mut] gci: int = 0;
+            while (gci < .len(g.conflicts_with)) {
+                var tid: str = g.conflicts_with[gci];
+                if (tid == g.id) {
+                    issues.push(make_issue(path, g.id, "group '" + g.id + "' cannot conflict with itself"));
+                } else if (not arg_list_has_id([bor]eff_args, tid) and not group_list_has_id([bor]node.groups, tid)) {
+                    issues.push(make_issue(path, g.id, "group '" + g.id + "' has dangling conflicts_with target '" + tid + "'"));
+                };
+                gci = gci + 1;
+            };
+            var[mut] gri: int = 0;
+            while (gri < .len(g.requires)) {
+                var tid: str = g.requires[gri];
+                if (tid == g.id) {
+                    issues.push(make_issue(path, g.id, "group '" + g.id + "' cannot require itself"));
+                } else if (not arg_list_has_id([bor]eff_args, tid) and not group_list_has_id([bor]node.groups, tid)) {
+                    issues.push(make_issue(path, g.id, "group '" + g.id + "' has dangling requires target '" + tid + "'"));
+                };
+                gri = gri + 1;
             };
             gi = gi + 1;
         };

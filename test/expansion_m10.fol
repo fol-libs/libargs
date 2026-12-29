@@ -1,0 +1,266 @@
+// Unit tests for M10: Clap v4 + Cobra spec types, 5 new typed parsers, Matches getters, and validate_spec.
+
+fun m10_has_issue(issues[bor]: vec[libargs::SpecIssue], needle: str): bol = {
+    var[mut] i: int = 0;
+    while (i < .len(issues)) {
+        if (std::strn::contains(issues[i].message, needle)) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+fun m10_opt_int_eq(v: opt[int], expected: int): bol = {
+    when (v) {
+        on (got) { return got == expected; }
+        * { return false; }
+    };
+};
+
+fun m10_opt_int_none(v: opt[int]): bol = {
+    when (v) {
+        on (_got) { return false; }
+        * { return true; }
+    };
+};
+
+fun m10_opt_kv_eq(v: opt[libargs::EnvPair], k: str, val: str): bol = {
+    when (v) {
+        on (got) { return got.key == k and got.val == val; }
+        * { return false; }
+    };
+};
+
+fun m10_opt_kv_none(v: opt[libargs::EnvPair]): bol = {
+    when (v) {
+        on (_got) { return false; }
+        * { return true; }
+    };
+};
+
+pro[] run_expansion_m10_tests(): int = {
+    var[mut] bad: int = 0;
+
+    // 1. parse_uint_strict.
+    bad = bad + expect_true("M10 parse_uint_strict accepts 0..INT64_MAX and rejects negative/overflow/garbage",
+        m10_opt_int_eq(libargs::parse_uint_strict("0"), 0)
+        and m10_opt_int_eq(libargs::parse_uint_strict("42"), 42)
+        and m10_opt_int_eq(libargs::parse_uint_strict("9223372036854775807"), 9223372036854775807)
+        and m10_opt_int_none(libargs::parse_uint_strict(""))
+        and m10_opt_int_none(libargs::parse_uint_strict("-0"))
+        and m10_opt_int_none(libargs::parse_uint_strict("-1"))
+        and m10_opt_int_none(libargs::parse_uint_strict("+5"))
+        and m10_opt_int_none(libargs::parse_uint_strict("9223372036854775808"))
+        and m10_opt_int_none(libargs::parse_uint_strict("12x"))
+        and m10_opt_int_none(libargs::parse_uint_strict(" 1")));
+
+    // 2. parse_key_val.
+    bad = bad + expect_true("M10 parse_key_val splits first '=' and rejects empty key or missing '='",
+        m10_opt_kv_eq(libargs::parse_key_val("FOO=bar"), "FOO", "bar")
+        and m10_opt_kv_eq(libargs::parse_key_val("EMPTY="), "EMPTY", "")
+        and m10_opt_kv_eq(libargs::parse_key_val("EXPR=a=b=c"), "EXPR", "a=b=c")
+        and m10_opt_kv_none(libargs::parse_key_val(""))
+        and m10_opt_kv_none(libargs::parse_key_val("=bar"))
+        and m10_opt_kv_none(libargs::parse_key_val("NOEQUALS")));
+
+    // 3. parse_duration_ms.
+    bad = bad + expect_true("M10 parse_duration_ms handles single & compound units and rejects invalid/overflow",
+        m10_opt_int_eq(libargs::parse_duration_ms("0ms"), 0)
+        and m10_opt_int_eq(libargs::parse_duration_ms("500ms"), 500)
+        and m10_opt_int_eq(libargs::parse_duration_ms("5s"), 5000)
+        and m10_opt_int_eq(libargs::parse_duration_ms("1h30m"), 5400000)
+        and m10_opt_int_eq(libargs::parse_duration_ms("2d12h"), 216000000)
+        and m10_opt_int_eq(libargs::parse_duration_ms("1d2h3m4s5ms"), 93784005)
+        and m10_opt_int_none(libargs::parse_duration_ms(""))
+        and m10_opt_int_none(libargs::parse_duration_ms("10"))
+        and m10_opt_int_none(libargs::parse_duration_ms("-5s"))
+        and m10_opt_int_none(libargs::parse_duration_ms("5w"))
+        and m10_opt_int_none(libargs::parse_duration_ms("s"))
+        and m10_opt_int_none(libargs::parse_duration_ms("5s 10ms"))
+        and m10_opt_int_none(libargs::parse_duration_ms("5s10"))
+        and m10_opt_int_none(libargs::parse_duration_ms("999999999999999d")));
+
+    // 4. parse_byte_size & check_non_empty.
+    bad = bad + expect_true("M10 parse_byte_size handles binary/decimal/plain and rejects invalid/overflow",
+        m10_opt_int_eq(libargs::parse_byte_size("0"), 0)
+        and m10_opt_int_eq(libargs::parse_byte_size("512"), 512)
+        and m10_opt_int_eq(libargs::parse_byte_size("512B"), 512)
+        and m10_opt_int_eq(libargs::parse_byte_size("1K"), 1024)
+        and m10_opt_int_eq(libargs::parse_byte_size("1KiB"), 1024)
+        and m10_opt_int_eq(libargs::parse_byte_size("1KB"), 1000)
+        and m10_opt_int_eq(libargs::parse_byte_size("2MiB"), 2097152)
+        and m10_opt_int_eq(libargs::parse_byte_size("2MB"), 2000000)
+        and m10_opt_int_eq(libargs::parse_byte_size("1G"), 1073741824)
+        and m10_opt_int_eq(libargs::parse_byte_size("1GB"), 1000000000)
+        and m10_opt_int_eq(libargs::parse_byte_size("1TiB"), 1099511627776)
+        and m10_opt_int_eq(libargs::parse_byte_size("1TB"), 1000000000000)
+        and m10_opt_int_none(libargs::parse_byte_size(""))
+        and m10_opt_int_none(libargs::parse_byte_size("-1"))
+        and m10_opt_int_none(libargs::parse_byte_size("-1K"))
+        and m10_opt_int_none(libargs::parse_byte_size("KB"))
+        and m10_opt_int_none(libargs::parse_byte_size("10XB"))
+        and m10_opt_int_none(libargs::parse_byte_size("10 KB"))
+        and m10_opt_int_none(libargs::parse_byte_size("99999999TB"))
+        and libargs::check_non_empty("a")
+        and not libargs::check_non_empty(""));
+
+    // 5. Expanded Arg, PossibleValue, ArgGroup, and Command builders + Cobra shorthands.
+    var sf: libargs::Arg = libargs::flag("no-cache").set_false(true).override_self(true).exclusive(false)
+    .help_heading("Cache").display_order(10).deprecated("use --cache=off")
+    .hide_default_value(true).hide_env(true).hide_env_values(true).hide_possible_values(true);
+    var k_sf: libargs::ArgKind = libargs::ArgKind::SetFalse;
+    var pv_json: libargs::PossibleValue = libargs::possible_val("json").help("JSON output").alias("js").hidden(false);
+    var fmt_arg: libargs::Arg = libargs::option("format")
+    .possible_value(pv_json)
+    .possible_value(libargs::possible_val("yaml").alias("yml"))
+    .require_equals(true).ignore_case(true).allow_negative_numbers(true).value_terminator(";");
+    var list_arg: libargs::Arg = libargs::option("mode").possible_values({ "fast", "safe" });
+    var grp: libargs::ArgGroup = libargs::group_new("g1").args({ "a", "b" }).conflicts_with("c").requires("d");
+
+    bad = bad + expect_true("M10 Arg, PossibleValue, and ArgGroup builders store all fields cleanly",
+        libargs::arg_kind_eq([bor]sf.kind, [bor]k_sf)
+        and sf.override_self
+        and sf.help_heading == "Cache"
+        and sf.display_order == 10
+        and sf.deprecated_msg == "use --cache=off"
+        and sf.hide_default_value and sf.hide_env and sf.hide_env_values and sf.hide_possible_values
+        and .len(fmt_arg.possible_values) == 2
+        and .len(fmt_arg.rich_possible_values) == 2
+        and fmt_arg.rich_possible_values[0].help_text == "JSON output"
+        and fmt_arg.require_equals and fmt_arg.ignore_case and fmt_arg.allow_negative_numbers
+        and fmt_arg.value_terminator == ";"
+        and .len(list_arg.rich_possible_values) == 2
+        and list_arg.rich_possible_values[1].name == "safe"
+        and .len(grp.conflicts_with) == 1 and .len(grp.requires) == 1);
+
+    // 6. Command builders, Cobra shorthands, and typed Matches getters end-to-end.
+    var custom_th: libargs::HelpTheme = libargs::help_theme_default();
+    var cli: libargs::Command = libargs::cmd_new("srv")
+    .with_version("1.0.0")
+    .long_version("1.0.0 (build 42)")
+    .before_help("Before short")
+    .before_long_help("Before long")
+    .after_long_help("After long")
+    .subcommand_help_heading("Actions")
+    .subcommand_value_name("ACTION")
+    .display_order(1)
+    .deprecated("use srv2")
+    .suggest_for({ "server", "daemon" })
+    .infer_subcommands(true)
+    .infer_long_args(true)
+    .subcommand_negates_reqs(true)
+    .args_conflicts_with_subcommands(true)
+    .subcommand_precedence_over_arg(true)
+    .traverse_children(true)
+    .multicall(false)
+    .theme(custom_th)
+    .command_group("core", "Core Commands")
+    .persistent_arg(libargs::flag("debug").short("d"))
+    .arg(libargs::option("port").value_type(libargs::ValueType::UInt).default_val("8080"))
+    .arg(libargs::option("timeout").value_type(libargs::ValueType::Duration).default_val("1m30s"))
+    .arg(libargs::option("limit").value_type(libargs::ValueType::ByteSize).default_val("64MiB"))
+    .arg(libargs::option("env-pair").short("e").value_type(libargs::ValueType::KeyVal).multiple(true))
+    .arg(libargs::option("tag").value_type(libargs::ValueType::NonEmptyStr).default_val("prod"))
+    .arg(libargs::flag("json"))
+    .arg(libargs::flag("yaml"))
+    .arg(libargs::flag("user"))
+    .arg(libargs::flag("pass"))
+    .mark_flags_mutually_exclusive({ "json", "yaml" })
+    .mark_flags_required_together({ "user", "pass" })
+    .mark_flags_one_required({ "port", "tag" })
+    .range_args(0, 3)
+    .subcommand(libargs::cmd_new("start").group("core").exact_args(1))
+    .subcommand(libargs::cmd_new("stop").group("core").no_args());
+
+    var valid_issues: vec[libargs::SpecIssue] = libargs::validate_spec([bor]cli);
+    bad = bad + expect_true("M10 rich Command with Cobra shorthands passes validate_spec cleanly",
+        .len(valid_issues) == 0
+        and cli.nodes[0].args[0].global
+        and cli.nodes[0].has_custom_theme
+        and cli.nodes[0].pos_min_args == 0 and cli.nodes[0].pos_max_args == 3
+        and cli.nodes[1].pos_min_args == 1 and cli.nodes[1].pos_max_args == 1
+        and cli.nodes[2].pos_min_args == 0 and cli.nodes[2].pos_max_args == 0);
+
+    var argv: vec[str] = { "--port", "9090", "--timeout", "2h15m", "--limit", "512KB", "-e", "A=1", "-e", "B=x=y", "--tag", "v2" };
+    var empty_env: vec[libargs::EnvPair] = {};
+    var[mut] getters_ok: bol = false;
+    when (libargs::parse_argv([bor]cli, [bor]argv, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var kvs: vec[libargs::EnvPair] = m.get_all_kv("env-pair");
+            getters_ok = m.get_uint_or("port", 0) == 9090
+            and m.get_duration_ms_or("timeout", 0) == 8100000
+            and m.get_bytes_or("limit", 0) == 512000
+            and m10_opt_kv_eq(m.get_kv("env-pair"), "A", "1")
+            and .len(kvs) == 2 and kvs[1].key == "B" and kvs[1].val == "x=y"
+            and m.get_str_or("tag", "") == "v2"
+            and .len(m.warnings()) == 0;
+        }
+        * { getters_ok = false; }
+    };
+    bad = bad + expect_true("M10 Matches typed getters extract UInt, Duration, ByteSize, KeyVal, NonEmptyStr", getters_ok);
+
+    // Reject invalid values for new ValueTypes during parse_argv.
+    var bad_uint: vec[str] = { "--port", "-5" };
+    var bad_dur: vec[str] = { "--timeout", "10" };
+    var bad_bs: vec[str] = { "--limit", "5XB" };
+    var bad_kv: vec[str] = { "-e", "=missingkey" };
+    var bad_ne: vec[str] = { "--tag=" };
+    var[mut] rej_cnt: int = 0;
+    when (libargs::parse_argv([bor]cli, [bor]bad_uint, [bor]empty_env)) { is(libargs::ParseOutcome::Err(_e)) { rej_cnt = rej_cnt + 1; } * { } };
+    when (libargs::parse_argv([bor]cli, [bor]bad_dur, [bor]empty_env)) { is(libargs::ParseOutcome::Err(_e)) { rej_cnt = rej_cnt + 1; } * { } };
+    when (libargs::parse_argv([bor]cli, [bor]bad_bs, [bor]empty_env)) { is(libargs::ParseOutcome::Err(_e)) { rej_cnt = rej_cnt + 1; } * { } };
+    when (libargs::parse_argv([bor]cli, [bor]bad_kv, [bor]empty_env)) { is(libargs::ParseOutcome::Err(_e)) { rej_cnt = rej_cnt + 1; } * { } };
+    when (libargs::parse_argv([bor]cli, [bor]bad_ne, [bor]empty_env)) { is(libargs::ParseOutcome::Err(_e)) { rej_cnt = rej_cnt + 1; } * { } };
+    bad = bad + expect_true("M10 parse_argv rejects invalid UInt, Duration, ByteSize, KeyVal, NonEmptyStr", rej_cnt == 5);
+
+    // 7. Extended validate_spec checks.
+    var bad_spec: libargs::Command = libargs::cmd_new("broken")
+    .range_args(5, 2)
+    .command_group("", "")
+    .command_group("dup", "First")
+    .command_group("dup", "Second")
+    .arg(libargs::flag("fl").last(true).default_val("maybe"))
+    .arg(libargs::positional("pos").require_equals(true))
+    .arg(libargs::option("fmt")
+        .possible_value(libargs::possible_val("json").alias("j"))
+        .possible_value(libargs::possible_val("yaml").alias("j"))
+        .possible_value(libargs::possible_val("json")))
+    .arg(libargs::option("cond")
+        .value_type(libargs::ValueType::UInt)
+        .default_val("-1")
+        .requires_if("1", "ghost1")
+        .required_unless_present("ghost2")
+        .required_unless_present_all({ "ghost3" })
+        .required_if_eq("ghost4", "x")
+        .default_value_if("ghost5", "x", "-9"))
+    .arg(libargs::option("kv_bad").value_type(libargs::ValueType::KeyVal).default_val("bad"))
+    .arg(libargs::option("dur_bad").value_type(libargs::ValueType::Duration).default_val("12"))
+    .arg(libargs::option("bs_bad").value_type(libargs::ValueType::ByteSize).default_val("9ZZ"))
+    .arg(libargs::option("ne_bad").value_type(libargs::ValueType::NonEmptyStr).default_val(""))
+    .arg_group(libargs::group_new("g1").args({ "fl" }).conflicts_with("ghost_g").requires("g1"))
+    .subcommand(libargs::cmd_new("orphan").group("missing_cg"));
+    var bissues: vec[libargs::SpecIssue] = libargs::validate_spec([bor]bad_spec);
+
+    bad = bad + expect_true("M10 validate_spec catches all new lint violations",
+        m10_has_issue([bor]bissues, "pos_min_args exceeds pos_max_args")
+        and m10_has_issue([bor]bissues, "command group id must not be empty")
+        and m10_has_issue([bor]bissues, "duplicate command group id 'dup'")
+        and m10_has_issue([bor]bissues, "unknown command group 'missing_cg'")
+        and m10_has_issue([bor]bissues, "non-positional argument cannot set last(true)")
+        and m10_has_issue([bor]bissues, "positional argument cannot set require_equals(true)")
+        and m10_has_issue([bor]bissues, "duplicate possible value alias 'j'")
+        and m10_has_issue([bor]bissues, "duplicate possible value 'json'")
+        and m10_has_issue([bor]bissues, "dangling requires_if target 'ghost1'")
+        and m10_has_issue([bor]bissues, "dangling required_unless_present target 'ghost2'")
+        and m10_has_issue([bor]bissues, "dangling required_unless_present_all target 'ghost3'")
+        and m10_has_issue([bor]bissues, "dangling required_if_eq target 'ghost4'")
+        and m10_has_issue([bor]bissues, "dangling default_value_if target 'ghost5'")
+        and m10_has_issue([bor]bissues, "default_value_if: invalid unsigned integer")
+        and m10_has_issue([bor]bissues, "invalid key=value default")
+        and m10_has_issue([bor]bissues, "invalid duration default")
+        and m10_has_issue([bor]bissues, "invalid byte size default")
+        and m10_has_issue([bor]bissues, "non-empty string default must not be empty")
+        and m10_has_issue([bor]bissues, "dangling conflicts_with target 'ghost_g'")
+        and m10_has_issue([bor]bissues, "cannot require itself"));
+
+    return bad;
+};

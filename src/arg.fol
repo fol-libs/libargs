@@ -1,4 +1,4 @@
-// Fluent Arg and ArgGroup constructors and builder modifiers.
+// Fluent PossibleValue, Arg, and ArgGroup constructors and builder modifiers.
 
 fun ascii_upper(s: str): str = {
     var n: int = .len(s);
@@ -14,6 +14,34 @@ fun ascii_upper(s: str): str = {
         i = i + 1;
     };
     return .str_from_bytes(out);
+};
+
+// Fluent PossibleValue constructor and modifiers.
+fun[exp] possible_val(name: str): PossibleValue = {
+    return {
+        name = name,
+        help_text = "",
+        aliases = {},
+        hidden = false,
+    };
+};
+
+fun[exp] (PossibleValue)help(text: str): PossibleValue = {
+    var[mut] pv: PossibleValue = self;
+    pv.help_text = text;
+    return pv;
+};
+
+fun[exp] (PossibleValue)alias(name: str): PossibleValue = {
+    var[mut] pv: PossibleValue = self;
+    pv.aliases.push(name);
+    return pv;
+};
+
+fun[exp] (PossibleValue)hidden(enable: bol): PossibleValue = {
+    var[mut] pv: PossibleValue = self;
+    pv.hidden = enable;
+    return pv;
 };
 
 fun arg_base(id: str, kind: ArgKind, long_name: str, value_name: str, vt: ValueType, min_n: int, max_n: int): Arg = {
@@ -43,16 +71,36 @@ fun arg_base(id: str, kind: ArgKind, long_name: str, value_name: str, vt: ValueT
         flt_min = 0.0,
         flt_max = 0.0,
         possible_values = {},
+        rich_possible_values = {},
         global = false,
         hidden = false,
         allow_hyphen_values = false,
+        allow_negative_numbers = false,
         min_args = min_n,
         max_args = max_n,
         has_explicit_num_args = false,
         value_delimiter = "",
+        value_terminator = "",
+        override_self = false,
+        exclusive = false,
+        last = false,
+        require_equals = false,
+        ignore_case = false,
+        help_heading = "",
+        display_order = 999,
+        deprecated_msg = "",
+        hide_default_value = false,
+        hide_env = false,
+        hide_env_values = false,
+        hide_possible_values = false,
         conflicts_with = {},
         requires = {},
         overrides_with = {},
+        requires_ifs = {},
+        required_unless_any = {},
+        required_unless_all = {},
+        required_if_eqs = {},
+        default_value_ifs = {},
     };
 };
 
@@ -161,6 +209,22 @@ fun[exp] (Arg)count(enable: bol): Arg = {
     return a;
 };
 
+fun[exp] (Arg)set_false(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    if (enable) {
+        a.kind = ArgKind::SetFalse;
+        a.min_args = 0;
+        a.max_args = 0;
+        a.value_type = ValueType::Bool;
+    } else {
+        var k_sf: ArgKind = ArgKind::SetFalse;
+        if (arg_kind_eq([bor]a.kind, [bor]k_sf)) {
+            a.kind = ArgKind::Flag;
+        };
+    };
+    return a;
+};
+
 fun[exp] (Arg)negatable(enable: bol): Arg = {
     var[mut] a: Arg = self;
     a.negatable = enable;
@@ -170,6 +234,20 @@ fun[exp] (Arg)negatable(enable: bol): Arg = {
 fun[exp] (Arg)possible_values(vals: vec[str]): Arg = {
     var[mut] a: Arg = self;
     a.possible_values = vals;
+    var[mut] rich: vec[PossibleValue] = {};
+    var[mut] i: int = 0;
+    while (i < .len(vals)) {
+        rich.push(possible_val(vals[i]));
+        i = i + 1;
+    };
+    a.rich_possible_values = rich;
+    return a;
+};
+
+fun[exp] (Arg)possible_value(pv: PossibleValue): Arg = {
+    var[mut] a: Arg = self;
+    a.possible_values.push(pv.name);
+    a.rich_possible_values.push(pv);
     return a;
 };
 
@@ -221,9 +299,103 @@ fun[exp] (Arg)allow_hyphen_values(enable: bol): Arg = {
     return a;
 };
 
+fun[exp] (Arg)allow_negative_numbers(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.allow_negative_numbers = enable;
+    return a;
+};
+
+fun[exp] (Arg)override_self(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.override_self = enable;
+    return a;
+};
+
+fun[exp] (Arg)exclusive(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.exclusive = enable;
+    return a;
+};
+
+fun[exp] (Arg)last(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.last = enable;
+    return a;
+};
+
+fun[exp] (Arg)require_equals(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.require_equals = enable;
+    return a;
+};
+
+fun[exp] (Arg)value_terminator(tok: str): Arg = {
+    var[mut] a: Arg = self;
+    a.value_terminator = tok;
+    return a;
+};
+
+fun[exp] (Arg)ignore_case(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.ignore_case = enable;
+    return a;
+};
+
+fun[exp] (Arg)help_heading(title: str): Arg = {
+    var[mut] a: Arg = self;
+    a.help_heading = title;
+    return a;
+};
+
+fun[exp] (Arg)display_order(ord: int): Arg = {
+    var[mut] a: Arg = self;
+    a.display_order = ord;
+    return a;
+};
+
+fun[exp] (Arg)deprecated(msg: str): Arg = {
+    var[mut] a: Arg = self;
+    a.deprecated_msg = msg;
+    return a;
+};
+
+fun[exp] (Arg)hide_default_value(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.hide_default_value = enable;
+    return a;
+};
+
+fun[exp] (Arg)hide_env(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.hide_env = enable;
+    return a;
+};
+
+fun[exp] (Arg)hide_env_values(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.hide_env_values = enable;
+    return a;
+};
+
+fun[exp] (Arg)hide_possible_values(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.hide_possible_values = enable;
+    return a;
+};
+
 fun[exp] (Arg)conflicts_with(other_id: str): Arg = {
     var[mut] a: Arg = self;
     a.conflicts_with.push(other_id);
+    return a;
+};
+
+fun[exp] (Arg)conflicts_with_all(ids: vec[str]): Arg = {
+    var[mut] a: Arg = self;
+    var[mut] i: int = 0;
+    while (i < .len(ids)) {
+        a.conflicts_with.push(ids[i]);
+        i = i + 1;
+    };
     return a;
 };
 
@@ -233,9 +405,78 @@ fun[exp] (Arg)requires(other_id: str): Arg = {
     return a;
 };
 
+fun[exp] (Arg)requires_all(ids: vec[str]): Arg = {
+    var[mut] a: Arg = self;
+    var[mut] i: int = 0;
+    while (i < .len(ids)) {
+        a.requires.push(ids[i]);
+        i = i + 1;
+    };
+    return a;
+};
+
 fun[exp] (Arg)overrides_with(other_id: str): Arg = {
     var[mut] a: Arg = self;
     a.overrides_with.push(other_id);
+    return a;
+};
+
+fun[exp] (Arg)requires_if(val: str, target_id: str): Arg = {
+    var[mut] a: Arg = self;
+    a.requires_ifs.push({
+        target_id = target_id,
+        expected_val = val,
+        has_val = true,
+        result_val = "",
+    });
+    return a;
+};
+
+fun[exp] (Arg)required_unless_present(other_id: str): Arg = {
+    var[mut] a: Arg = self;
+    a.required_unless_any.push(other_id);
+    return a;
+};
+
+fun[exp] (Arg)required_unless_present_any(ids: vec[str]): Arg = {
+    var[mut] a: Arg = self;
+    var[mut] i: int = 0;
+    while (i < .len(ids)) {
+        a.required_unless_any.push(ids[i]);
+        i = i + 1;
+    };
+    return a;
+};
+
+fun[exp] (Arg)required_unless_present_all(ids: vec[str]): Arg = {
+    var[mut] a: Arg = self;
+    var[mut] i: int = 0;
+    while (i < .len(ids)) {
+        a.required_unless_all.push(ids[i]);
+        i = i + 1;
+    };
+    return a;
+};
+
+fun[exp] (Arg)required_if_eq(other_id: str, val: str): Arg = {
+    var[mut] a: Arg = self;
+    a.required_if_eqs.push({
+        target_id = other_id,
+        expected_val = val,
+        has_val = true,
+        result_val = "",
+    });
+    return a;
+};
+
+fun[exp] (Arg)default_value_if(other_id: str, val: str, def_val: str): Arg = {
+    var[mut] a: Arg = self;
+    a.default_value_ifs.push({
+        target_id = other_id,
+        expected_val = val,
+        has_val = .len(val) > 0,
+        result_val = def_val,
+    });
     return a;
 };
 
@@ -260,6 +501,8 @@ fun[exp] group_new(id: str): ArgGroup = {
         arg_ids = {},
         required = false,
         multiple = false,
+        conflicts_with = {},
+        requires = {},
     };
 };
 
@@ -278,5 +521,17 @@ fun[exp] (ArgGroup)required(req: bol): ArgGroup = {
 fun[exp] (ArgGroup)multiple(allow: bol): ArgGroup = {
     var[mut] g: ArgGroup = self;
     g.multiple = allow;
+    return g;
+};
+
+fun[exp] (ArgGroup)conflicts_with(other_id: str): ArgGroup = {
+    var[mut] g: ArgGroup = self;
+    g.conflicts_with.push(other_id);
+    return g;
+};
+
+fun[exp] (ArgGroup)requires(other_id: str): ArgGroup = {
+    var[mut] g: ArgGroup = self;
+    g.requires.push(other_id);
     return g;
 };

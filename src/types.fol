@@ -5,6 +5,7 @@ typ[exp] ArgKind: ent = {
     con Count;
     con Option;
     con Positional;
+    con SetFalse;
 };
 
 typ[exp] ValueType: ent = {
@@ -13,6 +14,11 @@ typ[exp] ValueType: ent = {
     con Flt;
     con Bool;
     con Path;
+    con UInt;
+    con KeyVal;
+    con Duration;
+    con ByteSize;
+    con NonEmptyStr;
 };
 
 typ[exp] ValueHint: ent = {
@@ -61,11 +67,47 @@ typ[exp] ArgErrorKind: ent = {
     con GroupRequired;
     con UnexpectedPositional;
     con InvalidSpec;
+    con AmbiguousPrefix;
 };
 
 typ[exp] EnvPair: rec = {
     key: str,
     val: str,
+};
+
+typ[exp] PossibleValue: rec = {
+    name: str,
+    help_text: str,
+    aliases: vec[str],
+    hidden: bol,
+};
+
+typ[exp] ArgCondition: rec = {
+    target_id: str,
+    expected_val: str,
+    has_val: bol,
+    result_val: str,
+};
+
+typ[exp] CommandGroup: rec = {
+    id: str,
+    title: str,
+};
+
+typ[exp] HelpTheme: rec = {
+    header: libcolr::Style,
+    literal: libcolr::Style,
+    placeholder: libcolr::Style,
+    meta: libcolr::Style,
+    error: libcolr::Style,
+    tip: libcolr::Style,
+};
+
+typ[exp] HelpConfig: rec = {
+    width: int,
+    show_hidden: bol,
+    long_mode: bol,
+    theme: HelpTheme,
 };
 
 typ[exp] Arg: rec = {
@@ -94,16 +136,36 @@ typ[exp] Arg: rec = {
     flt_min: flt,
     flt_max: flt,
     possible_values: vec[str],
+    rich_possible_values: vec[PossibleValue],
     global: bol,
     hidden: bol,
     allow_hyphen_values: bol,
+    allow_negative_numbers: bol,
     min_args: int,
     max_args: int,
     has_explicit_num_args: bol,
     value_delimiter: str,
+    value_terminator: str,
+    override_self: bol,
+    exclusive: bol,
+    last: bol,
+    require_equals: bol,
+    ignore_case: bol,
+    help_heading: str,
+    display_order: int,
+    deprecated_msg: str,
+    hide_default_value: bol,
+    hide_env: bol,
+    hide_env_values: bol,
+    hide_possible_values: bol,
     conflicts_with: vec[str],
     requires: vec[str],
     overrides_with: vec[str],
+    requires_ifs: vec[ArgCondition],
+    required_unless_any: vec[str],
+    required_unless_all: vec[str],
+    required_if_eqs: vec[ArgCondition],
+    default_value_ifs: vec[ArgCondition],
 };
 
 typ[exp] ArgGroup: rec = {
@@ -111,6 +173,8 @@ typ[exp] ArgGroup: rec = {
     arg_ids: vec[str],
     required: bol,
     multiple: bol,
+    conflicts_with: vec[str],
+    requires: vec[str],
 };
 
 typ[exp] CommandNode: rec = {
@@ -121,10 +185,21 @@ typ[exp] CommandNode: rec = {
     hidden: bol,
     about_text: str,
     long_about_text: str,
+    before_help_text: str,
+    before_long_help_text: str,
     version_text: str,
+    long_version_text: str,
     author_text: str,
     usage_override: str,
     after_help_text: str,
+    after_long_help_text: str,
+    subcommand_help_heading: str,
+    subcommand_value_name: str,
+    display_order: int,
+    deprecated_msg: str,
+    suggest_for: vec[str],
+    command_groups: vec[CommandGroup],
+    group_id: str,
     examples: vec[str],
     args: vec[Arg],
     groups: vec[ArgGroup],
@@ -135,11 +210,22 @@ typ[exp] CommandNode: rec = {
     allow_external_subcommands: bol,
     trailing_var_arg: bol,
     stop_at_positional: bol,
+    infer_subcommands: bol,
+    infer_long_args: bol,
+    subcommand_negates_reqs: bol,
+    args_conflicts_with_subcommands: bol,
+    subcommand_precedence_over_arg: bol,
+    traverse_children: bol,
+    multicall: bol,
     disable_help_flag: bol,
     disable_help_short: bol,
     disable_version_flag: bol,
     help_width: int,
     color_mode: ColorMode,
+    has_custom_theme: bol,
+    custom_theme: HelpTheme,
+    pos_min_args: int,
+    pos_max_args: int,
 };
 
 typ[exp] Command: rec = {
@@ -168,6 +254,7 @@ typ[exp] MatchFrame: rec = {
     name: str,
     args: vec[ParsedArg],
     events: vec[ParsedEvent],
+    warnings: vec[str],
     raw_trailing: vec[str],
     external_name: str,
     external_args: vec[str],
@@ -206,22 +293,6 @@ typ[exp] RunOutcome: ent = {
     con Exit: int;
 };
 
-typ[exp] HelpTheme: rec = {
-    header: libcolr::Style,
-    literal: libcolr::Style,
-    placeholder: libcolr::Style,
-    meta: libcolr::Style,
-    error: libcolr::Style,
-    tip: libcolr::Style,
-};
-
-typ[exp] HelpConfig: rec = {
-    width: int,
-    show_hidden: bol,
-    long_mode: bol,
-    theme: HelpTheme,
-};
-
 typ[exp] SpecIssue: rec = {
     command_path: str,
     arg_id: str,
@@ -235,6 +306,7 @@ fun arg_kind_tag(k[bor]: ArgKind): int = {
         is(ArgKind::Count) { return 1; }
         is(ArgKind::Option) { return 2; }
         is(ArgKind::Positional) { return 3; }
+        is(ArgKind::SetFalse) { return 4; }
     };
 };
 
@@ -249,6 +321,11 @@ fun value_type_tag(vt[bor]: ValueType): int = {
         is(ValueType::Flt) { return 2; }
         is(ValueType::Bool) { return 3; }
         is(ValueType::Path) { return 4; }
+        is(ValueType::UInt) { return 5; }
+        is(ValueType::KeyVal) { return 6; }
+        is(ValueType::Duration) { return 7; }
+        is(ValueType::ByteSize) { return 8; }
+        is(ValueType::NonEmptyStr) { return 9; }
     };
 };
 
@@ -314,6 +391,7 @@ fun error_kind_tag(ek[bor]: ArgErrorKind): int = {
         is(ArgErrorKind::GroupRequired) { return 13; }
         is(ArgErrorKind::UnexpectedPositional) { return 14; }
         is(ArgErrorKind::InvalidSpec) { return 15; }
+        is(ArgErrorKind::AmbiguousPrefix) { return 16; }
     };
 };
 

@@ -72,6 +72,7 @@ fun init_match_frame(cmd[bor]: Command, cmd_id: int): MatchFrame = {
         name = cmd.nodes[cmd_id].name,
         args = pargs,
         events = {},
+        warnings = {},
         raw_trailing = {},
         external_name = "",
         external_args = {},
@@ -252,6 +253,48 @@ fun validate_single_value(cmd[bor]: Command, cmd_id: int, a[bor]: Arg, val: str)
                 * {
                     return make_arg_error(ArgErrorKind::InvalidValue, cmd, cmd_id, lbl, "invalid boolean value '" + val + "' for '" + lbl + "'", "");
                 }
+            };
+        }
+        is(ValueType::UInt) {
+            when (parse_uint_strict(val)) {
+                on (uv) {
+                    if (not check_int_range(a, uv)) {
+                        var msg: str = "value '" + val + "' for '" + lbl + "' is out of range [" + std::fmt::int_to_str(a.int_min) + ".." + std::fmt::int_to_str(a.int_max) + "]";
+                        return make_arg_error(ArgErrorKind::InvalidRange, cmd, cmd_id, lbl, msg, "");
+                    };
+                }
+                * {
+                    return make_arg_error(ArgErrorKind::InvalidValue, cmd, cmd_id, lbl, "invalid unsigned integer value '" + val + "' for '" + lbl + "'", "");
+                }
+            };
+        }
+        is(ValueType::KeyVal) {
+            when (parse_key_val(val)) {
+                on (_kv) { }
+                * {
+                    return make_arg_error(ArgErrorKind::InvalidValue, cmd, cmd_id, lbl, "invalid key=value '" + val + "' for '" + lbl + "'", "");
+                }
+            };
+        }
+        is(ValueType::Duration) {
+            when (parse_duration_ms(val)) {
+                on (_ms) { }
+                * {
+                    return make_arg_error(ArgErrorKind::InvalidValue, cmd, cmd_id, lbl, "invalid duration '" + val + "' for '" + lbl + "'", "");
+                }
+            };
+        }
+        is(ValueType::ByteSize) {
+            when (parse_byte_size(val)) {
+                on (_bs) { }
+                * {
+                    return make_arg_error(ArgErrorKind::InvalidValue, cmd, cmd_id, lbl, "invalid byte size '" + val + "' for '" + lbl + "'", "");
+                }
+            };
+        }
+        is(ValueType::NonEmptyStr) {
+            if (not check_non_empty(val)) {
+                return make_arg_error(ArgErrorKind::InvalidValue, cmd, cmd_id, lbl, "value for '" + lbl + "' must not be empty", "");
             };
         }
         is(ValueType::Str) { }

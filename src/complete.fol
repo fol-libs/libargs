@@ -190,6 +190,11 @@ fun comp_value_type_name(vt[bor]: ValueType): str = {
         is(ValueType::Flt) { return "flt"; }
         is(ValueType::Bool) { return "bool"; }
         is(ValueType::Path) { return "path"; }
+        is(ValueType::UInt) { return "uint"; }
+        is(ValueType::KeyVal) { return "key_val"; }
+        is(ValueType::Duration) { return "duration"; }
+        is(ValueType::ByteSize) { return "byte_size"; }
+        is(ValueType::NonEmptyStr) { return "non_empty_str"; }
     };
 };
 
@@ -210,6 +215,7 @@ fun comp_arg_kind_name(k[bor]: ArgKind): str = {
         is(ArgKind::Count) { return "count"; }
         is(ArgKind::Option) { return "option"; }
         is(ArgKind::Positional) { return "positional"; }
+        is(ArgKind::SetFalse) { return "set_false"; }
     };
 };
 
