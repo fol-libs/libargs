@@ -101,6 +101,13 @@ typ[exp] HelpTheme: rec = {
     meta: libcolr::Style,
     error: libcolr::Style,
     tip: libcolr::Style,
+    banner: libcolr::Style,
+    meta_value: libcolr::Style,
+    description: libcolr::Style,
+    example_cmd: libcolr::Style,
+    example_comment: libcolr::Style,
+    error_subject: libcolr::Style,
+    warning: libcolr::Style,
 };
 
 typ[exp] HelpConfig: rec = {

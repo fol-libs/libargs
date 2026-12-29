@@ -1,4 +1,4 @@
-// Hosted OS shell wrappers: stdout/stderr color policy, terminal width, argv/env collection, and run_outcome.
+// Hosted OS shell wrappers: color policies, themes, terminal width, argv/env collection, multicall, and run_outcome.
 
 // Resolve effective ColorMode for a command node (subcommand Always/Never overrides ancestor).
 fun[exp] effective_color_mode(cmd[bor]: Command, cmd_id: int): ColorMode = {
@@ -83,6 +83,11 @@ pro[exp] detect_term_width(cmd_override: int): int = {
     return 80;
 };
 
+pro[] collect_os_prog(): str = {
+    if (std::os::arg_count() > 0) { return std::os::arg(0); };
+    return "";
+};
+
 // Collect process command-line arguments skipping argv[0].
 pro[exp] collect_os_argv(): vec[str] = {
     var argc: int = std::os::arg_count();
@@ -132,43 +137,68 @@ fun active_help_width(cmd[bor]: Command, cmd_id: int): int = {
 };
 
 pro[exp] parse_os_with_policy(cmd[bor]: Command, pol[bor]: libcolr::ColorPolicy): ParseOutcome = {
+    var prog: str = collect_os_prog();
     var argv: vec[str] = collect_os_argv();
     var env: vec[EnvPair] = collect_os_env(cmd);
-    var det: DetailedParse = parse_argv_detailed(cmd, [bor]argv, [bor]env);
+    var det: DetailedParse = parse_argv_detailed_with_prog(cmd, prog, [bor]argv, [bor]env);
     when (det.outcome) {
         is(ParseOutcome::Help(_plain)) {
-            var w: int = detect_term_width(active_help_width(cmd, det.help_cmd_id));
-            return ParseOutcome::Help(render_help_for_path_styled(cmd, det.help_cmd_id, det.help_long, w, pol));
+            var[mut] cfg: HelpConfig = help_config_default();
+            cfg.long_mode = det.help_long;
+            cfg.width = detect_term_width(active_help_width(cmd, det.help_cmd_id));
+            cfg.theme = effective_theme(cmd, det.help_cmd_id);
+            return ParseOutcome::Help(render_help_styled_with_env(cmd, det.help_cmd_id, [bor]cfg, [bor]env, pol));
         }
         * { return det.outcome; }
     };
 };
 
 pro[exp] parse_os(cmd[bor]: Command): ParseOutcome = {
+    var prog: str = collect_os_prog();
     var argv: vec[str] = collect_os_argv();
     var env: vec[EnvPair] = collect_os_env(cmd);
-    var det: DetailedParse = parse_argv_detailed(cmd, [bor]argv, [bor]env);
+    var det: DetailedParse = parse_argv_detailed_with_prog(cmd, prog, [bor]argv, [bor]env);
     when (det.outcome) {
         is(ParseOutcome::Help(_plain)) {
             var pol: libcolr::ColorPolicy = resolve_color_policy(effective_color_mode(cmd, det.help_cmd_id));
-            var w: int = detect_term_width(active_help_width(cmd, det.help_cmd_id));
-            return ParseOutcome::Help(render_help_for_path_styled(cmd, det.help_cmd_id, det.help_long, w, [bor]pol));
+            var[mut] cfg: HelpConfig = help_config_default();
+            cfg.long_mode = det.help_long;
+            cfg.width = detect_term_width(active_help_width(cmd, det.help_cmd_id));
+            cfg.theme = effective_theme(cmd, det.help_cmd_id);
+            return ParseOutcome::Help(render_help_styled_with_env(cmd, det.help_cmd_id, [bor]cfg, [bor]env, [bor]pol));
         }
         * { return det.outcome; }
     };
 };
 
-// Parse process argv, print styled help/version (stdout) or error (stderr), and return RunOutcome.
+// Parse process argv, print styled help/version/warnings/errors, and return RunOutcome.
 pro[exp] run_outcome(cmd[bor]: Command): RunOutcome = {
+    var prog: str = collect_os_prog();
     var argv: vec[str] = collect_os_argv();
     var env: vec[EnvPair] = collect_os_env(cmd);
-    var det: DetailedParse = parse_argv_detailed(cmd, [bor]argv, [bor]env);
+    var det: DetailedParse = parse_argv_detailed_with_prog(cmd, prog, [bor]argv, [bor]env);
     when (det.outcome) {
-        is(ParseOutcome::Ok(m)) { return RunOutcome::Ok(m); }
+        is(ParseOutcome::Ok(m)) {
+            var ws: vec[str] = m.warnings();
+            if (.len(ws) > 0) {
+                var leaf_cid: int = m.frames[.len(m.frames) - 1].cmd_id;
+                var wpol: libcolr::ColorPolicy = resolve_stderr_color_policy(effective_color_mode(cmd, leaf_cid));
+                var wtheme: HelpTheme = effective_theme(cmd, leaf_cid);
+                var[mut] wi: int = 0;
+                while (wi < .len(ws)) {
+                    var _ew: str = std::io::write_err(render_warning_styled(ws[wi], [bor]wtheme, [bor]wpol));
+                    wi = wi + 1;
+                };
+            };
+            return RunOutcome::Ok(m);
+        }
         is(ParseOutcome::Help(_plain)) {
             var pol: libcolr::ColorPolicy = resolve_color_policy(effective_color_mode(cmd, det.help_cmd_id));
-            var cols: int = detect_term_width(active_help_width(cmd, det.help_cmd_id));
-            var _w: str = std::io::write(render_help_for_path_styled(cmd, det.help_cmd_id, det.help_long, cols, [bor]pol));
+            var[mut] cfg: HelpConfig = help_config_default();
+            cfg.long_mode = det.help_long;
+            cfg.width = detect_term_width(active_help_width(cmd, det.help_cmd_id));
+            cfg.theme = effective_theme(cmd, det.help_cmd_id);
+            var _w: str = std::io::write(render_help_styled_with_env(cmd, det.help_cmd_id, [bor]cfg, [bor]env, [bor]pol));
             return RunOutcome::Exit(EXIT_OK);
         }
         is(ParseOutcome::Version(text)) {
@@ -177,7 +207,8 @@ pro[exp] run_outcome(cmd[bor]: Command): RunOutcome = {
         }
         is(ParseOutcome::Err(err)) {
             var err_pol: libcolr::ColorPolicy = resolve_stderr_color_policy(effective_color_mode(cmd, err.command_id));
-            var _e: str = std::io::write_err(render_error_styled([bor]err, [bor]err_pol));
+            var err_theme: HelpTheme = effective_theme(cmd, err.command_id);
+            var _e: str = std::io::write_err(render_error_styled_with_theme([bor]err, [bor]err_theme, [bor]err_pol));
             return RunOutcome::Exit(EXIT_USAGE);
         }
     };

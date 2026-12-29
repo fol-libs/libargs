@@ -1,5 +1,6 @@
-// Plain (fun) and libcolr-styled (pro) usage, help, and error renderers.
+// Plain (fun) and libcolr-styled (pro) help, themes, errors, warnings, and command tree renderers.
 
+// Five curated built-in HelpThemes auto-degrading via libcolr::ColorPolicy.
 fun[exp] help_theme_default(): HelpTheme = {
     return {
         header = libcolr::style_default().bold().underline(),
@@ -8,6 +9,85 @@ fun[exp] help_theme_default(): HelpTheme = {
         meta = libcolr::style_default().dimmed(),
         error = libcolr::style_default().red().bold(),
         tip = libcolr::style_default().green().bold(),
+        banner = libcolr::style_default().bold(),
+        meta_value = libcolr::style_default().yellow(),
+        description = libcolr::style_default(),
+        example_cmd = libcolr::style_default().green(),
+        example_comment = libcolr::style_default().dimmed().italic(),
+        error_subject = libcolr::style_default().yellow().bold(),
+        warning = libcolr::style_default().yellow().bold(),
+    };
+};
+
+fun[exp] help_theme_vivid(): HelpTheme = {
+    return {
+        header = libcolr::style_default().truecolor(255, 198, 109).bold().underline(),
+        literal = libcolr::style_default().truecolor(80, 250, 123).bold(),
+        placeholder = libcolr::style_default().truecolor(139, 233, 253),
+        meta = libcolr::style_default().truecolor(148, 163, 184).dimmed(),
+        error = libcolr::style_default().truecolor(255, 85, 85).bold(),
+        tip = libcolr::style_default().truecolor(80, 250, 123).bold(),
+        banner = libcolr::style_default().truecolor(189, 147, 249).bold(),
+        meta_value = libcolr::style_default().truecolor(255, 184, 108),
+        description = libcolr::style_default(),
+        example_cmd = libcolr::style_default().truecolor(139, 233, 253),
+        example_comment = libcolr::style_default().truecolor(98, 114, 164).italic(),
+        error_subject = libcolr::style_default().truecolor(241, 250, 140).bold(),
+        warning = libcolr::style_default().truecolor(255, 184, 108).bold(),
+    };
+};
+
+fun[exp] help_theme_nord(): HelpTheme = {
+    return {
+        header = libcolr::style_default().truecolor(136, 192, 208).bold().underline(),
+        literal = libcolr::style_default().truecolor(143, 188, 187).bold(),
+        placeholder = libcolr::style_default().truecolor(129, 161, 193),
+        meta = libcolr::style_default().truecolor(76, 86, 106).dimmed(),
+        error = libcolr::style_default().truecolor(191, 97, 106).bold(),
+        tip = libcolr::style_default().truecolor(163, 190, 140).bold(),
+        banner = libcolr::style_default().truecolor(236, 239, 244).bold(),
+        meta_value = libcolr::style_default().truecolor(235, 203, 139),
+        description = libcolr::style_default(),
+        example_cmd = libcolr::style_default().truecolor(163, 190, 140),
+        example_comment = libcolr::style_default().truecolor(76, 86, 106).italic(),
+        error_subject = libcolr::style_default().truecolor(208, 135, 112).bold(),
+        warning = libcolr::style_default().truecolor(235, 203, 139).bold(),
+    };
+};
+
+fun[exp] help_theme_catppuccin(): HelpTheme = {
+    return {
+        header = libcolr::style_default().truecolor(203, 166, 247).bold().underline(),
+        literal = libcolr::style_default().truecolor(137, 180, 250).bold(),
+        placeholder = libcolr::style_default().truecolor(148, 226, 213),
+        meta = libcolr::style_default().truecolor(108, 112, 134).dimmed(),
+        error = libcolr::style_default().truecolor(243, 139, 168).bold(),
+        tip = libcolr::style_default().truecolor(166, 227, 161).bold(),
+        banner = libcolr::style_default().truecolor(245, 194, 231).bold(),
+        meta_value = libcolr::style_default().truecolor(250, 179, 135),
+        description = libcolr::style_default(),
+        example_cmd = libcolr::style_default().truecolor(166, 227, 161),
+        example_comment = libcolr::style_default().truecolor(108, 112, 134).italic(),
+        error_subject = libcolr::style_default().truecolor(249, 226, 175).bold(),
+        warning = libcolr::style_default().truecolor(250, 179, 135).bold(),
+    };
+};
+
+fun[exp] help_theme_monochrome(): HelpTheme = {
+    return {
+        header = libcolr::style_default().bold().underline(),
+        literal = libcolr::style_default().bold(),
+        placeholder = libcolr::style_default().italic(),
+        meta = libcolr::style_default().dimmed(),
+        error = libcolr::style_default().bold().underline(),
+        tip = libcolr::style_default().bold(),
+        banner = libcolr::style_default().bold(),
+        meta_value = libcolr::style_default().italic(),
+        description = libcolr::style_default(),
+        example_cmd = libcolr::style_default().bold(),
+        example_comment = libcolr::style_default().dimmed().italic(),
+        error_subject = libcolr::style_default().bold().underline(),
+        warning = libcolr::style_default().bold().italic(),
     };
 };
 
@@ -18,6 +98,69 @@ fun[exp] help_config_default(): HelpConfig = {
         long_mode = true,
         theme = help_theme_default(),
     };
+};
+
+// Walk cmd_id -> root returning the nearest custom HelpTheme, or help_theme_default().
+fun[exp] effective_theme(cmd[bor]: Command, cmd_id: int): HelpTheme = {
+    var n: int = .len(cmd.nodes);
+    if (n == 0) { return help_theme_default(); };
+    var[mut] cur: int = cmd_id;
+    if (cur < 0 or cur >= n) { cur = 0; };
+    var[mut] steps: int = 0;
+    while (cur >= 0 and cur < n and steps < n) {
+        if (cmd.nodes[cur].has_custom_theme) {
+            return cmd.nodes[cur].custom_theme;
+        };
+        cur = cmd.nodes[cur].parent;
+        steps = steps + 1;
+    };
+    return help_theme_default();
+};
+
+// Shared visibility, sorting, and formatting helpers.
+fun help_arg_visible(a[bor]: Arg, show_hidden: bol): bol = {
+    if (show_hidden) { return true; };
+    return (not a.hidden) and (.len(a.deprecated_msg) == 0);
+};
+
+fun help_cmd_visible(node[bor]: CommandNode, show_hidden: bol): bol = {
+    if (show_hidden) { return true; };
+    return (not node.hidden) and (.len(node.deprecated_msg) == 0);
+};
+
+fun stable_sort_args(xs[bor]: vec[Arg]): vec[Arg] = {
+    var[mut] out: vec[Arg] = xs;
+    var n: int = .len(out);
+    var[mut] i: int = 1;
+    while (i < n) {
+        var cur: Arg = out[i];
+        var[mut] j: int = i - 1;
+        while (j >= 0 and cur.display_order < out[j].display_order) {
+            out[j + 1] = out[j];
+            j = j - 1;
+        };
+        out[j + 1] = cur;
+        i = i + 1;
+    };
+    return out;
+};
+
+fun stable_sort_child_ids(cmd[bor]: Command, cids[bor]: vec[int]): vec[int] = {
+    var[mut] out: vec[int] = cids;
+    var n: int = .len(out);
+    var[mut] i: int = 1;
+    while (i < n) {
+        var cur: int = out[i];
+        var cur_ord: int = cmd.nodes[cur].display_order;
+        var[mut] j: int = i - 1;
+        while (j >= 0 and cur_ord < cmd.nodes[out[j]].display_order) {
+            out[j + 1] = out[j];
+            j = j - 1;
+        };
+        out[j + 1] = cur;
+        i = i + 1;
+    };
+    return out;
 };
 
 fun help_value_placeholder(a[bor]: Arg): str = {
@@ -46,11 +189,25 @@ fun help_arg_alias_list(a[bor]: Arg): str = {
     return std::strn::join(parts, ", ");
 };
 
-fun help_meta_tags(a[bor]: Arg): vec[str] = {
+fun arg_has_rich_pv_help(a[bor]: Arg): bol = {
+    if (a.hide_possible_values) { return false; };
+    var[mut] i: int = 0;
+    while (i < .len(a.rich_possible_values)) {
+        var pv: PossibleValue = a.rich_possible_values[i];
+        if (not pv.hidden and .len(pv.help_text) > 0) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+fun help_meta_tags_with_env(a[bor]: Arg, long_mode: bol, env[bor]: vec[EnvPair]): vec[str] = {
     var[mut] tags: vec[str] = {};
     var k_pos: ArgKind = ArgKind::Positional;
     if (a.required and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
         tags.push("(required)");
+    };
+    if (.len(a.deprecated_msg) > 0) {
+        tags.push("[deprecated: " + a.deprecated_msg + "]");
     };
     if (.len(a.aliases) > 0) {
         var alist: str = help_arg_alias_list(a);
@@ -58,28 +215,42 @@ fun help_meta_tags(a[bor]: Arg): vec[str] = {
             tags.push("[aliases: " + alist + "]");
         };
     };
-    if (a.has_default) {
+    if (a.has_default and not a.hide_default_value) {
         tags.push("[default: " + a.default_value + "]");
     };
-    if (.len(a.env_var) > 0) {
-        tags.push("[env: " + a.env_var + "]");
+    if (.len(a.env_var) > 0 and not a.hide_env) {
+        var[mut] env_tag: str = a.env_var;
+        if (not a.hide_env_values) {
+            when (lookup_env(env, a.env_var)) {
+                on (ev) {
+                    if (.len(ev) > 0) { env_tag = env_tag + "=" + ev; };
+                }
+                * { }
+            };
+        };
+        tags.push("[env: " + env_tag + "]");
     };
-    if (.len(a.possible_values) > 0) {
-        var joined: str = std::strn::join(a.possible_values, ", ");
-        tags.push("[possible values: " + joined + "]");
+    if (not a.hide_possible_values and not (long_mode and arg_has_rich_pv_help(a))) {
+        var vis_pvs: vec[str] = collect_visible_value_candidates(a);
+        if (.len(vis_pvs) > 0) {
+            tags.push("[possible values: " + std::strn::join(vis_pvs, ", ") + "]");
+        };
     };
     return tags;
 };
 
-fun has_any_short_option(eff[bor]: vec[Arg], node[bor]: CommandNode, show_hidden: bol): bol = {
-    if (not node.disable_help_flag and not node.disable_help_short) { return true; };
-    if (.len(node.version_text) > 0 and not node.disable_version_flag) { return true; };
+fun help_meta_tags(a[bor]: Arg): vec[str] = {
+    var empty_env: vec[EnvPair] = {};
+    return help_meta_tags_with_env(a, false, [bor]empty_env);
+};
+
+fun has_any_short_in_list(args[bor]: vec[Arg], show_hidden: bol, extra_short: bol): bol = {
+    if (extra_short) { return true; };
     var k_pos: ArgKind = ArgKind::Positional;
-    var n: int = .len(eff);
     var[mut] i: int = 0;
-    while (i < n) {
-        var a: Arg = eff[i];
-        if ((show_hidden or not a.hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos) and .len(a.short_name) > 0) {
+    while (i < .len(args)) {
+        var a: Arg = args[i];
+        if (help_arg_visible([bor]a, show_hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos) and .len(a.short_name) > 0) {
             return true;
         };
         i = i + 1;
@@ -91,99 +262,10 @@ fun has_visible_children(cmd[bor]: Command, cmd_id: int, show_hidden: bol): bol 
     var cids: vec[int] = cmd.nodes[cmd_id].child_ids;
     var[mut] i: int = 0;
     while (i < .len(cids)) {
-        if (show_hidden or not cmd.nodes[cids[i]].hidden) { return true; };
+        if (help_cmd_visible([bor]cmd.nodes[cids[i]], show_hidden)) { return true; };
         i = i + 1;
     };
     return false;
-};
-
-fun error_tip_line_plain(err[bor]: ArgError): str = {
-    if (.len(err.suggestion) == 0) { return ""; };
-    if (std::strn::starts_with(err.suggestion, "did you mean ")) { return err.suggestion; };
-    when (err.kind) {
-        is(ArgErrorKind::UnknownArgument) { return "a similar argument exists: '" + err.suggestion + "'"; }
-        is(ArgErrorKind::UnknownSubcommand) { return "a similar subcommand exists: '" + err.suggestion + "'"; }
-        is(ArgErrorKind::InvalidChoice) { return "a similar value exists: '" + err.suggestion + "'"; }
-        * { return err.suggestion; }
-    };
-};
-
-// Pure usage line builder including required options, positionals, and subcommand slot.
-fun[exp] render_usage_plain(cmd[bor]: Command, cmd_id: int): str = {
-    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
-    var node: CommandNode = cmd.nodes[cmd_id];
-    if (.len(node.usage_override) > 0) { return node.usage_override; };
-    var[mut] line: str = cmd_full_path(cmd, cmd_id);
-    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
-    var k_pos: ArgKind = ArgKind::Positional;
-    var k_opt: ArgKind = ArgKind::Option;
-    var[mut] has_opts: bol = not node.disable_help_flag;
-    if (.len(node.version_text) > 0 and not node.disable_version_flag) {
-        has_opts = true;
-    };
-    var en: int = .len(eff);
-    var[mut] i: int = 0;
-    while (i < en) {
-        if (not eff[i].hidden and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
-            has_opts = true;
-        };
-        i = i + 1;
-    };
-    if (has_opts) { line = line + " [OPTIONS]"; };
-
-    // Emit required visible options directly in Usage.
-    i = 0;
-    while (i < en) {
-        var a: Arg = eff[i];
-        if (not a.hidden and a.required and arg_kind_eq([bor]a.kind, [bor]k_opt)) {
-            var[mut] flag_tok: str = "";
-            if (.len(a.long_name) > 0) {
-                flag_tok = "--" + a.long_name;
-            } else if (.len(a.short_name) > 0) {
-                flag_tok = "-" + a.short_name;
-            };
-            if (.len(flag_tok) > 0) {
-                line = line + " " + flag_tok + " <" + help_value_placeholder([bor]a) + ">";
-            };
-        };
-        i = i + 1;
-    };
-
-    i = 0;
-    while (i < en) {
-        var a: Arg = eff[i];
-        if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
-            var vname: str = help_value_placeholder([bor]a);
-            if (a.required) {
-                line = line + " <" + vname + ">";
-            } else {
-                line = line + " [" + vname + "]";
-            };
-            if (a.multiple or a.max_args == 0 - 1) { line = line + "..."; };
-        };
-        i = i + 1;
-    };
-    if (has_visible_children(cmd, cmd_id, false)) {
-        if (node.subcommand_required) {
-            line = line + " <COMMAND>";
-        } else {
-            line = line + " [COMMAND]";
-        };
-    };
-    return line;
-};
-
-fun plain_arg_right(a[bor]: Arg, long_mode: bol): str = {
-    var[mut] right: str = help_arg_desc(a, long_mode);
-    var tags: vec[str] = help_meta_tags(a);
-    var tn: int = .len(tags);
-    var[mut] ti: int = 0;
-    while (ti < tn) {
-        if (.len(right) > 0) { right = right + " "; };
-        right = right + tags[ti];
-        ti = ti + 1;
-    };
-    return right;
 };
 
 fun opt_long_display(a[bor]: Arg): str = {
@@ -213,19 +295,248 @@ fun plain_opt_left(a[bor]: Arg, align_shorts: bol): str = {
     return left;
 };
 
-// Pure plain-text help renderer with automatic section omission and word wrapping.
-fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig): str = {
+// Pure usage line builder including required options, positionals, and subcommand slot.
+fun[exp] render_usage_plain(cmd[bor]: Command, cmd_id: int): str = {
+    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
+    var node: CommandNode = cmd.nodes[cmd_id];
+    if (.len(node.usage_override) > 0) { return node.usage_override; };
+    var[mut] line: str = cmd_full_path(cmd, cmd_id);
+    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
+    var k_pos: ArgKind = ArgKind::Positional;
+    var k_opt: ArgKind = ArgKind::Option;
+    var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
+    var[mut] has_opts: bol = not node.disable_help_flag or has_ver;
+    var en: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < en) {
+        if (help_arg_visible([bor]eff[i], false) and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
+            has_opts = true;
+        };
+        i = i + 1;
+    };
+    if (has_opts) { line = line + " [OPTIONS]"; };
+
+    // Emit required visible options directly in Usage.
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if (help_arg_visible([bor]a, false) and a.required and arg_kind_eq([bor]a.kind, [bor]k_opt)) {
+            var[mut] flag_tok: str = "";
+            if (.len(a.long_name) > 0) {
+                flag_tok = "--" + a.long_name;
+            } else if (.len(a.short_name) > 0) {
+                flag_tok = "-" + a.short_name;
+            };
+            if (.len(flag_tok) > 0) {
+                line = line + " " + flag_tok + " <" + help_value_placeholder([bor]a) + ">";
+            };
+        };
+        i = i + 1;
+    };
+
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if (help_arg_visible([bor]a, false) and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            var vname: str = help_value_placeholder([bor]a);
+            if (a.required) {
+                line = line + " <" + vname + ">";
+            } else {
+                line = line + " [" + vname + "]";
+            };
+            if (a.multiple or a.max_args == 0 - 1) { line = line + "..."; };
+        };
+        i = i + 1;
+    };
+    if (has_visible_children(cmd, cmd_id, false)) {
+        var[mut] sc_name: str = node.subcommand_value_name;
+        if (.len(sc_name) == 0) { sc_name = "COMMAND"; };
+        if (node.subcommand_required) {
+            line = line + " <" + sc_name + ">";
+        } else {
+            line = line + " [" + sc_name + "]";
+        };
+    };
+    return line;
+};
+
+fun plain_arg_right(a[bor]: Arg, long_mode: bol, env[bor]: vec[EnvPair]): str = {
+    var[mut] right: str = help_arg_desc(a, long_mode);
+    var tags: vec[str] = help_meta_tags_with_env(a, long_mode, env);
+    var[mut] ti: int = 0;
+    while (ti < .len(tags)) {
+        if (.len(right) > 0) { right = right + " "; };
+        right = right + tags[ti];
+        ti = ti + 1;
+    };
+    return right;
+};
+
+fun render_pv_help_lines_plain(a[bor]: Arg, col: int, width: int): str = {
+    var pad: str = std::strn::repeat(" ", col);
+    var[mut] avail: int = width - col - 2;
+    if (avail < 16) { avail = 16; };
+    var[mut] out: str = pad + "Possible values:\n";
+    var[mut] i: int = 0;
+    while (i < .len(a.rich_possible_values)) {
+        var pv: PossibleValue = a.rich_possible_values[i];
+        if (not pv.hidden) {
+            var[mut] body: str = "- " + pv.name;
+            if (.len(pv.help_text) > 0) { body = body + ": " + pv.help_text; };
+            var wrapped: vec[str] = wrap_text(body, avail);
+            var[mut] wi: int = 0;
+            while (wi < .len(wrapped)) {
+                out = out + pad + "  " + wrapped[wi] + "\n";
+                wi = wi + 1;
+            };
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun collect_custom_headings(eff[bor]: vec[Arg], show_hidden: bol): vec[str] = {
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] out: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(eff)) {
+        var a: Arg = eff[i];
+        if (help_arg_visible([bor]a, show_hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos) and .len(a.help_heading) > 0) {
+            if (not str_vec_contains([bor]out, a.help_heading)) {
+                out.push(a.help_heading);
+            };
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun render_plain_option_section(
+    heading: str,
+    args[bor]: vec[Arg],
+    include_help: bol,
+    disable_help_short: bol,
+    include_ver: bol,
+    cfg[bor]: HelpConfig,
+    env[bor]: vec[EnvPair],
+    width: int,
+): str = {
+    var extra_s: bol = (include_help and not disable_help_short) or include_ver;
+    var align_s: bol = has_any_short_in_list(args, cfg.show_hidden, extra_s);
+    var sorted: vec[Arg] = stable_sort_args(args);
+    var[mut] lefts: vec[str] = {};
+    var[mut] rights: vec[str] = {};
+    var[mut] pv_args: vec[Arg] = {};
+    var[mut] has_pv: vec[bol] = {};
+    var[mut] max_l: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(sorted)) {
+        var a: Arg = sorted[i];
+        var lstr: str = plain_opt_left([bor]a, align_s);
+        var lv: int = libcolr::visible_len(lstr);
+        if (lv > max_l) { max_l = lv; };
+        lefts.push(lstr);
+        rights.push(plain_arg_right([bor]a, cfg.long_mode, env));
+        pv_args.push(a);
+        has_pv.push(cfg.long_mode and arg_has_rich_pv_help([bor]a));
+        i = i + 1;
+    };
+    if (include_help) {
+        var[mut] hl: str = "  -h, --help";
+        if (disable_help_short) {
+            if (align_s) { hl = "      --help"; } else { hl = "  --help"; };
+        };
+        if (libcolr::visible_len(hl) > max_l) { max_l = libcolr::visible_len(hl); };
+        lefts.push(hl);
+        rights.push("Print help");
+        pv_args.push(flag("help"));
+        has_pv.push(false);
+    };
+    if (include_ver) {
+        var vl: str = "  -V, --version";
+        if (libcolr::visible_len(vl) > max_l) { max_l = libcolr::visible_len(vl); };
+        lefts.push(vl);
+        rights.push("Print version");
+        pv_args.push(flag("version"));
+        has_pv.push(false);
+    };
+    if (.len(lefts) == 0) { return ""; };
+    var[mut] out: str = "\n" + heading + ":\n";
+    var col: int = compute_column_width(max_l, width);
+    i = 0;
+    while (i < .len(lefts)) {
+        out = out + format_two_col_row(lefts[i], rights[i], col, width);
+        if (has_pv[i]) {
+            out = out + render_pv_help_lines_plain([bor]pv_args[i], col, width);
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun render_plain_cmd_section(
+    cmd[bor]: Command,
+    heading: str,
+    cids[bor]: vec[int],
+    add_help_entry: bol,
+    width: int,
+): str = {
+    var sorted: vec[int] = stable_sort_child_ids(cmd, cids);
+    var[mut] lefts: vec[str] = {};
+    var[mut] rights: vec[str] = {};
+    var[mut] max_l: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(sorted)) {
+        var child: CommandNode = cmd.nodes[sorted[i]];
+        var lstr: str = "  " + child.name;
+        if (libcolr::visible_len(lstr) > max_l) { max_l = libcolr::visible_len(lstr); };
+        var[mut] rstr: str = child.about_text;
+        if (.len(child.deprecated_msg) > 0) {
+            var dtag: str = "[deprecated: " + child.deprecated_msg + "]";
+            if (.len(rstr) > 0) { rstr = rstr + " " + dtag; } else { rstr = dtag; };
+        };
+        if (.len(child.aliases) > 0) {
+            var tag: str = "[aliases: " + std::strn::join(child.aliases, ", ") + "]";
+            if (.len(rstr) > 0) { rstr = rstr + " " + tag; } else { rstr = tag; };
+        };
+        lefts.push(lstr);
+        rights.push(rstr);
+        i = i + 1;
+    };
+    if (add_help_entry) {
+        var hl: str = "  help";
+        if (libcolr::visible_len(hl) > max_l) { max_l = libcolr::visible_len(hl); };
+        lefts.push(hl);
+        rights.push("Print this message or the help of the given subcommand(s)");
+    };
+    if (.len(lefts) == 0) { return ""; };
+    var[mut] out: str = "\n" + heading + ":\n";
+    var col: int = compute_column_width(max_l, width);
+    i = 0;
+    while (i < .len(lefts)) {
+        out = out + format_two_col_row(lefts[i], rights[i], col, width);
+        i = i + 1;
+    };
+    return out;
+};
+
+// Pure plain-text help renderer with live env values, categorization, and display_order sorting.
+fun[exp] render_help_plain_with_env(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig, env[bor]: vec[EnvPair]): str = {
     if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
     var node: CommandNode = cmd.nodes[cmd_id];
     var width: int = clamp_help_width(cfg.width);
     var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
+    var local_cnt: int = .len(node.args);
     var k_pos: ArgKind = ArgKind::Positional;
+    var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
     var[mut] out: str = "";
 
     // 1. Header.
     var[mut] has_header: bol = false;
-    if (.len(node.version_text) > 0) {
-        out = out + cmd_full_path(cmd, cmd_id) + " " + node.version_text + "\n";
+    var[mut] hdr_ver: str = node.version_text;
+    if (.len(hdr_ver) == 0) { hdr_ver = node.long_version_text; };
+    if (.len(hdr_ver) > 0) {
+        out = out + cmd_full_path(cmd, cmd_id) + " " + hdr_ver + "\n";
         has_header = true;
     };
     if (cfg.long_mode and .len(node.author_text) > 0) {
@@ -240,6 +551,13 @@ fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig)
     };
     if (has_header) { out = out + "\n"; };
 
+    // Before help text.
+    var[mut] before_txt: str = node.before_help_text;
+    if (cfg.long_mode and .len(node.before_long_help_text) > 0) { before_txt = node.before_long_help_text; };
+    if (.len(before_txt) > 0) {
+        out = out + format_indented_block(before_txt, 0, width) + "\n";
+    };
+
     // 2. Usage.
     var uline: str = render_usage_plain(cmd, cmd_id);
     if (libcolr::visible_len("Usage: " + uline) <= width) {
@@ -248,116 +566,127 @@ fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig)
         out = out + "Usage:\n" + format_indented_block(uline, 2, width);
     };
 
-    // 3. Arguments (positionals).
-    var[mut] pos_lefts: vec[str] = {};
-    var[mut] pos_rights: vec[str] = {};
-    var[mut] pos_max: int = 0;
-    var en: int = .len(eff);
+    // 3. Arguments (positionals, sorted by display_order).
+    var[mut] pos_args: vec[Arg] = {};
     var[mut] i: int = 0;
-    while (i < en) {
-        var a: Arg = eff[i];
-        if ((cfg.show_hidden or not a.hidden) and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+    while (i < .len(eff)) {
+        if (help_arg_visible([bor]eff[i], cfg.show_hidden) and arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
+            pos_args.push(eff[i]);
+        };
+        i = i + 1;
+    };
+    var sorted_pos: vec[Arg] = stable_sort_args([bor]pos_args);
+    if (.len(sorted_pos) > 0) {
+        var[mut] pos_lefts: vec[str] = {};
+        var[mut] pos_rights: vec[str] = {};
+        var[mut] pos_max: int = 0;
+        i = 0;
+        while (i < .len(sorted_pos)) {
+            var a: Arg = sorted_pos[i];
             var vname: str = help_value_placeholder([bor]a);
             var[mut] lstr: str = "  ";
             if (a.required) { lstr = lstr + "<" + vname + ">"; } else { lstr = lstr + "[" + vname + "]"; };
             if (a.multiple or a.max_args == 0 - 1) { lstr = lstr + "..."; };
-            var lv: int = libcolr::visible_len(lstr);
-            if (lv > pos_max) { pos_max = lv; };
+            if (libcolr::visible_len(lstr) > pos_max) { pos_max = libcolr::visible_len(lstr); };
             pos_lefts.push(lstr);
-            pos_rights.push(plain_arg_right([bor]a, cfg.long_mode));
+            pos_rights.push(plain_arg_right([bor]a, cfg.long_mode, env));
+            i = i + 1;
         };
-        i = i + 1;
-    };
-    if (.len(pos_lefts) > 0) {
         out = out + "\nArguments:\n";
         var col: int = compute_column_width(pos_max, width);
         i = 0;
         while (i < .len(pos_lefts)) {
             out = out + format_two_col_row(pos_lefts[i], pos_rights[i], col, width);
-            i = i + 1;
-        };
-    };
-
-    // 4. Options (including auto help/version).
-    var align_s: bol = has_any_short_option([bor]eff, [bor]node, cfg.show_hidden);
-    var[mut] opt_lefts: vec[str] = {};
-    var[mut] opt_rights: vec[str] = {};
-    var[mut] opt_max: int = 0;
-    i = 0;
-    while (i < en) {
-        var a: Arg = eff[i];
-        if ((cfg.show_hidden or not a.hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
-            var lstr: str = plain_opt_left([bor]a, align_s);
-            var lv: int = libcolr::visible_len(lstr);
-            if (lv > opt_max) { opt_max = lv; };
-            opt_lefts.push(lstr);
-            opt_rights.push(plain_arg_right([bor]a, cfg.long_mode));
-        };
-        i = i + 1;
-    };
-    if (not node.disable_help_flag) {
-        var[mut] hl: str = "  -h, --help";
-        if (node.disable_help_short) {
-            if (align_s) { hl = "      --help"; } else { hl = "  --help"; };
-        };
-        if (libcolr::visible_len(hl) > opt_max) { opt_max = libcolr::visible_len(hl); };
-        opt_lefts.push(hl);
-        opt_rights.push("Print help");
-    };
-    if (.len(node.version_text) > 0 and not node.disable_version_flag) {
-        var vl: str = "  -V, --version";
-        if (libcolr::visible_len(vl) > opt_max) { opt_max = libcolr::visible_len(vl); };
-        opt_lefts.push(vl);
-        opt_rights.push("Print version");
-    };
-    if (.len(opt_lefts) > 0) {
-        out = out + "\nOptions:\n";
-        var col: int = compute_column_width(opt_max, width);
-        i = 0;
-        while (i < .len(opt_lefts)) {
-            out = out + format_two_col_row(opt_lefts[i], opt_rights[i], col, width);
-            i = i + 1;
-        };
-    };
-
-    // 5. Commands (skipping hidden unless show_hidden, showing aliases, plus auto help).
-    if (has_visible_children(cmd, cmd_id, cfg.show_hidden)) {
-        var cn: int = .len(node.child_ids);
-        var[mut] cmd_lefts: vec[str] = {};
-        var[mut] cmd_rights: vec[str] = {};
-        var[mut] cmd_max: int = 0;
-        var[mut] has_help_sub: bol = false;
-        i = 0;
-        while (i < cn) {
-            var cid: int = node.child_ids[i];
-            var child: CommandNode = cmd.nodes[cid];
-            if (child.name == "help") { has_help_sub = true; };
-            if (cfg.show_hidden or not child.hidden) {
-                var lstr: str = "  " + child.name;
-                if (libcolr::visible_len(lstr) > cmd_max) { cmd_max = libcolr::visible_len(lstr); };
-                var[mut] rstr: str = child.about_text;
-                if (.len(child.aliases) > 0) {
-                    var tag: str = "[aliases: " + std::strn::join(child.aliases, ", ") + "]";
-                    if (.len(rstr) > 0) { rstr = rstr + " " + tag; } else { rstr = tag; };
-                };
-                cmd_lefts.push(lstr);
-                cmd_rights.push(rstr);
+            if (cfg.long_mode and arg_has_rich_pv_help([bor]sorted_pos[i])) {
+                out = out + render_pv_help_lines_plain([bor]sorted_pos[i], col, width);
             };
             i = i + 1;
         };
-        if (not has_help_sub) {
-            var hl: str = "  help";
-            if (libcolr::visible_len(hl) > cmd_max) { cmd_max = libcolr::visible_len(hl); };
-            cmd_lefts.push(hl);
-            cmd_rights.push("Print this message or the help of the given subcommand(s)");
+    };
+
+    // 4. Categorized Options: Options -> custom help_heading sections -> Global Options.
+    var[mut] local_opts: vec[Arg] = {};
+    var[mut] global_opts: vec[Arg] = {};
+    i = 0;
+    while (i < .len(eff)) {
+        var a: Arg = eff[i];
+        if (help_arg_visible([bor]a, cfg.show_hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos) and .len(a.help_heading) == 0) {
+            if (cmd_id > 0 and i >= local_cnt) {
+                global_opts.push(a);
+            } else {
+                local_opts.push(a);
+            };
         };
-        out = out + "\nCommands:\n";
-        var col: int = compute_column_width(cmd_max, width);
+        i = i + 1;
+    };
+    out = out + render_plain_option_section("Options", [bor]local_opts, not node.disable_help_flag, node.disable_help_short, has_ver, cfg, env, width);
+
+    var headings: vec[str] = collect_custom_headings([bor]eff, cfg.show_hidden);
+    var[mut] hi: int = 0;
+    while (hi < .len(headings)) {
+        var htitle: str = headings[hi];
+        var[mut] hargs: vec[Arg] = {};
         i = 0;
-        while (i < .len(cmd_lefts)) {
-            out = out + format_two_col_row(cmd_lefts[i], cmd_rights[i], col, width);
+        while (i < .len(eff)) {
+            if (help_arg_visible([bor]eff[i], cfg.show_hidden) and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos) and eff[i].help_heading == htitle) {
+                hargs.push(eff[i]);
+            };
             i = i + 1;
         };
+        out = out + render_plain_option_section(htitle, [bor]hargs, false, false, false, cfg, env, width);
+        hi = hi + 1;
+    };
+
+    if (.len(global_opts) > 0) {
+        out = out + render_plain_option_section("Global Options", [bor]global_opts, false, false, false, cfg, env, width);
+    };
+
+    // 5. Categorized Commands (CommandGroups + ungrouped Commands / Additional Commands).
+    if (has_visible_children(cmd, cmd_id, cfg.show_hidden)) {
+        var cn: int = .len(node.child_ids);
+        var[mut] has_help_sub: bol = false;
+        i = 0;
+        while (i < cn) {
+            if (cmd.nodes[node.child_ids[i]].name == "help") { has_help_sub = true; };
+            i = i + 1;
+        };
+        var[mut] grouped_rendered: bol = false;
+        var[mut] cgi: int = 0;
+        while (cgi < .len(node.command_groups)) {
+            var cg: CommandGroup = node.command_groups[cgi];
+            var[mut] gcids: vec[int] = {};
+            i = 0;
+            while (i < cn) {
+                var cid: int = node.child_ids[i];
+                if (help_cmd_visible([bor]cmd.nodes[cid], cfg.show_hidden) and cmd.nodes[cid].group_id == cg.id) {
+                    gcids.push(cid);
+                };
+                i = i + 1;
+            };
+            if (.len(gcids) > 0) {
+                out = out + render_plain_cmd_section(cmd, cg.title, [bor]gcids, false, width);
+                grouped_rendered = true;
+            };
+            cgi = cgi + 1;
+        };
+        var[mut] ungrouped: vec[int] = {};
+        i = 0;
+        while (i < cn) {
+            var cid: int = node.child_ids[i];
+            if (help_cmd_visible([bor]cmd.nodes[cid], cfg.show_hidden)) {
+                if (.len(cmd.nodes[cid].group_id) == 0 or not cmd_group_list_has_id([bor]node.command_groups, cmd.nodes[cid].group_id)) {
+                    ungrouped.push(cid);
+                };
+            };
+            i = i + 1;
+        };
+        var[mut] rem_heading: str = "Commands";
+        if (.len(node.subcommand_help_heading) > 0) {
+            rem_heading = node.subcommand_help_heading;
+        } else if (grouped_rendered) {
+            rem_heading = "Additional Commands";
+        };
+        out = out + render_plain_cmd_section(cmd, rem_heading, [bor]ungrouped, not has_help_sub, width);
     };
 
     // 6. Environment summary.
@@ -365,14 +694,22 @@ fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig)
     var[mut] env_rights: vec[str] = {};
     var[mut] env_max: int = 0;
     i = 0;
-    while (i < en) {
+    while (i < .len(eff)) {
         var a: Arg = eff[i];
-        if ((cfg.show_hidden or not a.hidden) and .len(a.env_var) > 0) {
+        if (help_arg_visible([bor]a, cfg.show_hidden) and .len(a.env_var) > 0 and not a.hide_env) {
             var lstr: str = "  " + a.env_var;
             if (libcolr::visible_len(lstr) > env_max) { env_max = libcolr::visible_len(lstr); };
             var[mut] rstr: str = help_arg_desc([bor]a, cfg.long_mode);
             if (.len(rstr) == 0) { rstr = "Sets " + arg_label([bor]a); };
-            if (a.has_default) { rstr = rstr + " [default: " + a.default_value + "]"; };
+            if (a.has_default and not a.hide_default_value) { rstr = rstr + " [default: " + a.default_value + "]"; };
+            if (not a.hide_env_values) {
+                when (lookup_env(env, a.env_var)) {
+                    on (ev) {
+                        if (.len(ev) > 0) { rstr = rstr + " [current: " + ev + "]"; };
+                    }
+                    * { }
+                };
+            };
             env_lefts.push(lstr);
             env_rights.push(rstr);
         };
@@ -388,7 +725,7 @@ fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig)
         };
     };
 
-    // 7. Examples and after_help.
+    // 7. Examples and after_help / after_long_help.
     if (.len(node.examples) > 0) {
         out = out + "\nExamples:\n";
         i = 0;
@@ -397,61 +734,52 @@ fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig)
             i = i + 1;
         };
     };
-    if (.len(node.after_help_text) > 0) {
-        out = out + "\n" + format_indented_block(node.after_help_text, 0, width);
+    var[mut] after_txt: str = node.after_help_text;
+    if (cfg.long_mode and .len(node.after_long_help_text) > 0) { after_txt = node.after_long_help_text; };
+    if (.len(after_txt) > 0) {
+        out = out + "\n" + format_indented_block(after_txt, 0, width);
     };
 
     return out;
 };
 
-// Pure plain-text error formatter.
-fun[exp] render_error_plain(err[bor]: ArgError): str = {
-    var[mut] out: str = "error: " + err.detail + "\n";
-    var tip: str = error_tip_line_plain(err);
-    if (.len(tip) > 0) {
-        out = out + "\n  tip: " + tip + "\n";
-    };
-    if (.len(err.usage_line) > 0) {
-        out = out + "\nUsage: " + err.usage_line + "\n";
-    };
-    out = out + "\nFor more information, try '--help'.\n";
-    return out;
+fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig): str = {
+    var empty_env: vec[EnvPair] = {};
+    return render_help_plain_with_env(cmd, cmd_id, cfg, [bor]empty_env);
 };
 
 // Styled rendering helpers built on libcolr::paint(...).with_style(...).render_with(pol).
-pro paint_with(text: str, st: libcolr::Style, pol[bor]: libcolr::ColorPolicy): str = {
-    if (not pol.enabled or .len(text) == 0) { return text; };
+pro[] paint_with(text: str, st: libcolr::Style, pol[bor]: libcolr::ColorPolicy): str = {
+    if (.len(text) == 0 or not pol.enabled) { return text; };
     return libcolr::paint(text).with_style(st).render_with(pol);
 };
 
-pro paint_words(text: str, st: libcolr::Style, pol[bor]: libcolr::ColorPolicy): str = {
-    if (not pol.enabled or .len(text) == 0) { return text; };
-    var words: vec[str] = wrap_split_words(text);
-    var wn: int = .len(words);
+pro[] paint_words(text: str, st: libcolr::Style, pol[bor]: libcolr::ColorPolicy): str = {
+    if (.len(text) == 0 or not pol.enabled) { return text; };
+    var parts: vec[str] = std::strn::split(text, " ");
+    var n: int = .len(parts);
     var[mut] out: str = "";
     var[mut] i: int = 0;
-    while (i < wn) {
+    while (i < n) {
         if (i > 0) { out = out + " "; };
-        out = out + paint_with(words[i], st, pol);
+        out = out + paint_with(parts[i], st, pol);
         i = i + 1;
     };
     return out;
 };
 
-pro styled_arg_right(a[bor]: Arg, long_mode: bol, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
-    var[mut] right: str = help_arg_desc(a, long_mode);
-    var tags: vec[str] = help_meta_tags(a);
-    var tn: int = .len(tags);
-    var[mut] ti: int = 0;
-    while (ti < tn) {
-        if (.len(right) > 0) { right = right + " "; };
-        right = right + paint_words(tags[ti], theme.meta, pol);
-        ti = ti + 1;
+pro[] paint_meta_tag(tag: str, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+    if (.len(tag) == 0 or not pol.enabled) { return tag; };
+    var colon: int = std::strn::find(tag, ": ");
+    if (colon >= 0 and std::strn::starts_with(tag, "[") and std::strn::ends_with(tag, "]")) {
+        var prefix: str = std::strn::sub(tag, 0, colon + 1);
+        var val: str = std::strn::sub(tag, colon + 2, .len(tag) - colon - 3);
+        return paint_words(prefix, theme.meta, pol) + " " + paint_words(val, theme.meta_value, pol) + paint_with("]", theme.meta, pol);
     };
-    return right;
+    return paint_words(tag, theme.meta, pol);
 };
 
-pro styled_opt_left(a[bor]: Arg, align_shorts: bol, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+pro[] styled_opt_left(a[bor]: Arg, align_shorts: bol, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
     var[mut] left: str = "  ";
     if (.len(a.short_name) > 0) {
         left = left + paint_with("-" + a.short_name, theme.literal, pol);
@@ -464,226 +792,420 @@ pro styled_opt_left(a[bor]: Arg, align_shorts: bol, theme[bor]: HelpTheme, pol[b
     };
     var k_opt: ArgKind = ArgKind::Option;
     if (arg_kind_eq([bor]a.kind, [bor]k_opt)) {
-        var[mut] ph: str = "<" + help_value_placeholder(a) + ">";
-        if (a.multiple or a.max_args == 0 - 1) { ph = ph + "..."; };
-        left = left + " " + paint_with(ph, theme.placeholder, pol);
+        var[mut] vtok: str = "<" + help_value_placeholder(a) + ">";
+        if (a.multiple or a.max_args == 0 - 1) { vtok = vtok + "..."; };
+        left = left + " " + paint_with(vtok, theme.placeholder, pol);
     };
     return left;
 };
 
-pro styled_usage_line(cmd[bor]: Command, cmd_id: int, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
-    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
-    var node: CommandNode = cmd.nodes[cmd_id];
-    if (.len(node.usage_override) > 0) { return node.usage_override; };
-    var[mut] line: str = paint_words(cmd_full_path(cmd, cmd_id), theme.literal, pol);
-    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
-    var k_pos: ArgKind = ArgKind::Positional;
-    var k_opt: ArgKind = ArgKind::Option;
-    var[mut] has_opts: bol = not node.disable_help_flag;
-    if (.len(node.version_text) > 0 and not node.disable_version_flag) {
-        has_opts = true;
+pro[] styled_arg_right(a[bor]: Arg, long_mode: bol, env[bor]: vec[EnvPair], theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+    var[mut] right: str = paint_words(help_arg_desc(a, long_mode), theme.description, pol);
+    var tags: vec[str] = help_meta_tags_with_env(a, long_mode, env);
+    var[mut] ti: int = 0;
+    while (ti < .len(tags)) {
+        if (.len(right) > 0) { right = right + " "; };
+        right = right + paint_meta_tag(tags[ti], theme, pol);
+        ti = ti + 1;
     };
-    var en: int = .len(eff);
-    var[mut] i: int = 0;
-    while (i < en) {
-        if (not eff[i].hidden and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
-            has_opts = true;
-        };
-        i = i + 1;
-    };
-    if (has_opts) { line = line + " " + paint_with("[OPTIONS]", theme.placeholder, pol); };
-
-    i = 0;
-    while (i < en) {
-        var a: Arg = eff[i];
-        if (not a.hidden and a.required and arg_kind_eq([bor]a.kind, [bor]k_opt)) {
-            var[mut] flag_tok: str = "";
-            if (.len(a.long_name) > 0) {
-                flag_tok = "--" + a.long_name;
-            } else if (.len(a.short_name) > 0) {
-                flag_tok = "-" + a.short_name;
-            };
-            if (.len(flag_tok) > 0) {
-                line = line + " " + paint_with(flag_tok, theme.literal, pol) + " " + paint_with("<" + help_value_placeholder([bor]a) + ">", theme.placeholder, pol);
-            };
-        };
-        i = i + 1;
-    };
-
-    i = 0;
-    while (i < en) {
-        var a: Arg = eff[i];
-        if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
-            var vname: str = help_value_placeholder([bor]a);
-            var[mut] tok: str = "";
-            if (a.required) { tok = "<" + vname + ">"; } else { tok = "[" + vname + "]"; };
-            if (a.multiple or a.max_args == 0 - 1) { tok = tok + "..."; };
-            line = line + " " + paint_with(tok, theme.placeholder, pol);
-        };
-        i = i + 1;
-    };
-    if (has_visible_children(cmd, cmd_id, false)) {
-        if (node.subcommand_required) {
-            line = line + " " + paint_with("<COMMAND>", theme.placeholder, pol);
-        } else {
-            line = line + " " + paint_with("[COMMAND]", theme.placeholder, pol);
-        };
-    };
-    return line;
+    return right;
 };
 
-// Styled help renderer powered by libcolr; strip_ansi(output) equals render_help_plain.
-pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig, pol[bor]: libcolr::ColorPolicy): str = {
-    if (not pol.enabled) { return render_help_plain(cmd, cmd_id, cfg); };
-    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
-    var node: CommandNode = cmd.nodes[cmd_id];
-    var width: int = clamp_help_width(cfg.width);
-    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
-    var k_pos: ArgKind = ArgKind::Positional;
-    var[mut] out: str = "";
-
-    // 1. Header.
-    var[mut] has_header: bol = false;
-    if (.len(node.version_text) > 0) {
-        out = out + paint_words(cmd_full_path(cmd, cmd_id), cfg.theme.literal, pol) + " " + paint_with(node.version_text, cfg.theme.meta, pol) + "\n";
-        has_header = true;
-    };
-    if (cfg.long_mode and .len(node.author_text) > 0) {
-        out = out + format_indented_block(node.author_text, 0, width);
-        has_header = true;
-    };
-    var[mut] about: str = node.about_text;
-    if (cfg.long_mode and .len(node.long_about_text) > 0) { about = node.long_about_text; };
-    if (.len(about) > 0) {
-        out = out + format_indented_block(about, 0, width);
-        has_header = true;
-    };
-    if (has_header) { out = out + "\n"; };
-
-    // 2. Usage.
-    var uline_s: str = styled_usage_line(cmd, cmd_id, [bor]cfg.theme, pol);
-    var uhdr: str = paint_with("Usage:", cfg.theme.header, pol);
-    if (libcolr::visible_len(uhdr + " " + uline_s) <= width) {
-        out = out + uhdr + " " + uline_s + "\n";
-    } else {
-        out = out + uhdr + "\n" + format_indented_block(uline_s, 2, width);
-    };
-
-    // 3. Arguments.
-    var[mut] pos_lefts: vec[str] = {};
-    var[mut] pos_rights: vec[str] = {};
-    var[mut] pos_max: int = 0;
-    var en: int = .len(eff);
+pro[] render_pv_help_lines_styled(a[bor]: Arg, col: int, width: int, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+    var pad: str = std::strn::repeat(" ", col);
+    var[mut] avail: int = width - col - 2;
+    if (avail < 16) { avail = 16; };
+    var[mut] out: str = pad + paint_with("Possible values:", theme.meta, pol) + "\n";
     var[mut] i: int = 0;
-    while (i < en) {
-        var a: Arg = eff[i];
-        if ((cfg.show_hidden or not a.hidden) and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
-            var vname: str = help_value_placeholder([bor]a);
-            var[mut] tok: str = "";
-            if (a.required) { tok = "<" + vname + ">"; } else { tok = "[" + vname + "]"; };
-            if (a.multiple or a.max_args == 0 - 1) { tok = tok + "..."; };
-            var lstr: str = "  " + paint_with(tok, cfg.theme.placeholder, pol);
-            var lv: int = libcolr::visible_len(lstr);
-            if (lv > pos_max) { pos_max = lv; };
-            pos_lefts.push(lstr);
-            pos_rights.push(styled_arg_right([bor]a, cfg.long_mode, [bor]cfg.theme, pol));
+    while (i < .len(a.rich_possible_values)) {
+        var pv: PossibleValue = a.rich_possible_values[i];
+        if (not pv.hidden) {
+            var[mut] body: str = paint_with("-", theme.meta, pol) + " " + paint_with(pv.name, theme.literal, pol);
+            if (.len(pv.help_text) > 0) {
+                body = body + paint_with(":", theme.meta, pol) + " " + paint_words(pv.help_text, theme.description, pol);
+            };
+            var wrapped: vec[str] = wrap_text(body, avail);
+            var[mut] wi: int = 0;
+            while (wi < .len(wrapped)) {
+                out = out + pad + "  " + wrapped[wi] + "\n";
+                wi = wi + 1;
+            };
         };
         i = i + 1;
     };
-    if (.len(pos_lefts) > 0) {
-        out = out + "\n" + paint_with("Arguments:", cfg.theme.header, pol) + "\n";
-        var col: int = compute_column_width(pos_max, width);
-        i = 0;
-        while (i < .len(pos_lefts)) {
-            out = out + format_two_col_row(pos_lefts[i], pos_rights[i], col, width);
+    return out;
+};
+
+// Syntax-highlight usage tokens preserving exact whitespace so strip_ansi(styled) == plain.
+pro[] highlight_usage_line(uline: str, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+    if (.len(uline) == 0 or not pol.enabled) { return uline; };
+    var n: int = .len(uline);
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (std::strn::byte_at(uline, i) == 32) {
+            out = out + " ";
             i = i + 1;
+        } else {
+            var st: int = i;
+            var b0: int = std::strn::byte_at(uline, i);
+            if (b0 == 60 or b0 == 91) {
+                var close_b: int = 62;
+                if (b0 == 91) { close_b = 93; };
+                while (i < n and std::strn::byte_at(uline, i) != close_b) { i = i + 1; };
+                if (i < n) { i = i + 1; };
+                while (i < n and std::strn::byte_at(uline, i) != 32) { i = i + 1; };
+                out = out + paint_words(std::strn::sub(uline, st, i - st), theme.placeholder, pol);
+            } else {
+                while (i < n and std::strn::byte_at(uline, i) != 32) { i = i + 1; };
+                out = out + paint_with(std::strn::sub(uline, st, i - st), theme.literal, pol);
+            };
         };
+    };
+    return out;
+};
+
+// Syntax-highlight example lines (# comments, $ prompt, flags, <placeholders>, commands).
+pro[] highlight_example_line(line: str, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+    if (.len(line) == 0 or not pol.enabled) { return line; };
+    var n: int = .len(line);
+    var[mut] cpos: int = 0 - 1;
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (std::strn::byte_at(line, i) == 35 and (i == 0 or std::strn::byte_at(line, i - 1) == 32)) {
+            cpos = i;
+            break;
+        };
+        i = i + 1;
+    };
+    var[mut] cmd_part: str = line;
+    var[mut] comment_part: str = "";
+    if (cpos >= 0) {
+        cmd_part = std::strn::sub(line, 0, cpos);
+        comment_part = std::strn::sub(line, cpos, n - cpos);
     };
 
-    // 4. Options.
-    var align_s: bol = has_any_short_option([bor]eff, [bor]node, cfg.show_hidden);
-    var[mut] opt_lefts: vec[str] = {};
-    var[mut] opt_rights: vec[str] = {};
-    var[mut] opt_max: int = 0;
+    var cn: int = .len(cmd_part);
+    var[mut] out: str = "";
+    var[mut] tok_idx: int = 0;
     i = 0;
-    while (i < en) {
-        var a: Arg = eff[i];
-        if ((cfg.show_hidden or not a.hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
-            var lstr: str = styled_opt_left([bor]a, align_s, [bor]cfg.theme, pol);
-            var lv: int = libcolr::visible_len(lstr);
-            if (lv > opt_max) { opt_max = lv; };
-            opt_lefts.push(lstr);
-            opt_rights.push(styled_arg_right([bor]a, cfg.long_mode, [bor]cfg.theme, pol));
+    while (i < cn) {
+        if (std::strn::byte_at(cmd_part, i) == 32) {
+            out = out + " ";
+            i = i + 1;
+        } else {
+            var st: int = i;
+            while (i < cn and std::strn::byte_at(cmd_part, i) != 32) { i = i + 1; };
+            var tok: str = std::strn::sub(cmd_part, st, i - st);
+            if (tok_idx == 0 and tok == "$") {
+                out = out + paint_with(tok, theme.meta, pol);
+            } else if (std::strn::starts_with(tok, "-") and .len(tok) > 1) {
+                out = out + paint_with(tok, theme.literal, pol);
+            } else if (std::strn::starts_with(tok, "<") and std::strn::ends_with(tok, ">")) {
+                out = out + paint_with(tok, theme.placeholder, pol);
+            } else {
+                out = out + paint_with(tok, theme.example_cmd, pol);
+            };
+            tok_idx = tok_idx + 1;
         };
+    };
+    if (.len(comment_part) > 0) {
+        out = out + paint_words(comment_part, theme.example_comment, pol);
+    };
+    return out;
+};
+
+pro[] render_styled_option_section(
+    heading: str,
+    args[bor]: vec[Arg],
+    include_help: bol,
+    disable_help_short: bol,
+    include_ver: bol,
+    cfg[bor]: HelpConfig,
+    env[bor]: vec[EnvPair],
+    width: int,
+    pol[bor]: libcolr::ColorPolicy,
+): str = {
+    var extra_s: bol = (include_help and not disable_help_short) or include_ver;
+    var align_s: bol = has_any_short_in_list(args, cfg.show_hidden, extra_s);
+    var sorted: vec[Arg] = stable_sort_args(args);
+    var[mut] lefts: vec[str] = {};
+    var[mut] rights: vec[str] = {};
+    var[mut] pv_args: vec[Arg] = {};
+    var[mut] has_pv: vec[bol] = {};
+    var[mut] max_l: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(sorted)) {
+        var a: Arg = sorted[i];
+        var lstr: str = styled_opt_left([bor]a, align_s, [bor]cfg.theme, pol);
+        var lv: int = libcolr::visible_len(lstr);
+        if (lv > max_l) { max_l = lv; };
+        lefts.push(lstr);
+        rights.push(styled_arg_right([bor]a, cfg.long_mode, env, [bor]cfg.theme, pol));
+        pv_args.push(a);
+        has_pv.push(cfg.long_mode and arg_has_rich_pv_help([bor]a));
         i = i + 1;
     };
-    if (not node.disable_help_flag) {
+    if (include_help) {
         var[mut] hl: str = "  " + paint_with("-h", cfg.theme.literal, pol) + ", " + paint_with("--help", cfg.theme.literal, pol);
-        if (node.disable_help_short) {
+        if (disable_help_short) {
             if (align_s) {
                 hl = "      " + paint_with("--help", cfg.theme.literal, pol);
             } else {
                 hl = "  " + paint_with("--help", cfg.theme.literal, pol);
             };
         };
-        if (libcolr::visible_len(hl) > opt_max) { opt_max = libcolr::visible_len(hl); };
-        opt_lefts.push(hl);
-        opt_rights.push("Print help");
+        if (libcolr::visible_len(hl) > max_l) { max_l = libcolr::visible_len(hl); };
+        lefts.push(hl);
+        rights.push(paint_words("Print help", cfg.theme.description, pol));
+        pv_args.push(flag("help"));
+        has_pv.push(false);
     };
-    if (.len(node.version_text) > 0 and not node.disable_version_flag) {
+    if (include_ver) {
         var vl: str = "  " + paint_with("-V", cfg.theme.literal, pol) + ", " + paint_with("--version", cfg.theme.literal, pol);
-        if (libcolr::visible_len(vl) > opt_max) { opt_max = libcolr::visible_len(vl); };
-        opt_lefts.push(vl);
-        opt_rights.push("Print version");
+        if (libcolr::visible_len(vl) > max_l) { max_l = libcolr::visible_len(vl); };
+        lefts.push(vl);
+        rights.push(paint_words("Print version", cfg.theme.description, pol));
+        pv_args.push(flag("version"));
+        has_pv.push(false);
     };
-    if (.len(opt_lefts) > 0) {
-        out = out + "\n" + paint_with("Options:", cfg.theme.header, pol) + "\n";
-        var col: int = compute_column_width(opt_max, width);
+    if (.len(lefts) == 0) { return ""; };
+    var[mut] out: str = "\n" + paint_with(heading + ":", cfg.theme.header, pol) + "\n";
+    var col: int = compute_column_width(max_l, width);
+    i = 0;
+    while (i < .len(lefts)) {
+        out = out + format_two_col_row(lefts[i], rights[i], col, width);
+        if (has_pv[i]) {
+            out = out + render_pv_help_lines_styled([bor]pv_args[i], col, width, [bor]cfg.theme, pol);
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+pro[] render_styled_cmd_section(
+    cmd[bor]: Command,
+    heading: str,
+    cids[bor]: vec[int],
+    add_help_entry: bol,
+    theme[bor]: HelpTheme,
+    width: int,
+    pol[bor]: libcolr::ColorPolicy,
+): str = {
+    var sorted: vec[int] = stable_sort_child_ids(cmd, cids);
+    var[mut] lefts: vec[str] = {};
+    var[mut] rights: vec[str] = {};
+    var[mut] max_l: int = 0;
+    var[mut] i: int = 0;
+    while (i < .len(sorted)) {
+        var child: CommandNode = cmd.nodes[sorted[i]];
+        var lstr: str = "  " + paint_with(child.name, theme.literal, pol);
+        if (libcolr::visible_len(lstr) > max_l) { max_l = libcolr::visible_len(lstr); };
+        var[mut] rstr: str = paint_words(child.about_text, theme.description, pol);
+        if (.len(child.deprecated_msg) > 0) {
+            var dtag: str = paint_meta_tag("[deprecated: " + child.deprecated_msg + "]", theme, pol);
+            if (.len(rstr) > 0) { rstr = rstr + " " + dtag; } else { rstr = dtag; };
+        };
+        if (.len(child.aliases) > 0) {
+            var tag: str = paint_meta_tag("[aliases: " + std::strn::join(child.aliases, ", ") + "]", theme, pol);
+            if (.len(rstr) > 0) { rstr = rstr + " " + tag; } else { rstr = tag; };
+        };
+        lefts.push(lstr);
+        rights.push(rstr);
+        i = i + 1;
+    };
+    if (add_help_entry) {
+        var hl: str = "  " + paint_with("help", theme.literal, pol);
+        if (libcolr::visible_len(hl) > max_l) { max_l = libcolr::visible_len(hl); };
+        lefts.push(hl);
+        rights.push(paint_words("Print this message or the help of the given subcommand(s)", theme.description, pol));
+    };
+    if (.len(lefts) == 0) { return ""; };
+    var[mut] out: str = "\n" + paint_with(heading + ":", theme.header, pol) + "\n";
+    var col: int = compute_column_width(max_l, width);
+    i = 0;
+    while (i < .len(lefts)) {
+        out = out + format_two_col_row(lefts[i], rights[i], col, width);
+        i = i + 1;
+    };
+    return out;
+};
+
+// Styled help renderer with live env values; strip_ansi(output) strictly equals render_help_plain_with_env.
+pro[exp] render_help_styled_with_env(
+    cmd[bor]: Command,
+    cmd_id: int,
+    cfg[bor]: HelpConfig,
+    env[bor]: vec[EnvPair],
+    pol[bor]: libcolr::ColorPolicy,
+): str = {
+    if (not pol.enabled) { return render_help_plain_with_env(cmd, cmd_id, cfg, env); };
+    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
+    var node: CommandNode = cmd.nodes[cmd_id];
+    var width: int = clamp_help_width(cfg.width);
+    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
+    var local_cnt: int = .len(node.args);
+    var k_pos: ArgKind = ArgKind::Positional;
+    var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
+    var[mut] out: str = "";
+
+    // 1. Header.
+    var[mut] has_header: bol = false;
+    var[mut] hdr_ver: str = node.version_text;
+    if (.len(hdr_ver) == 0) { hdr_ver = node.long_version_text; };
+    if (.len(hdr_ver) > 0) {
+        out = out + paint_with(cmd_full_path(cmd, cmd_id) + " " + hdr_ver, cfg.theme.banner, pol) + "\n";
+        has_header = true;
+    };
+    if (cfg.long_mode and .len(node.author_text) > 0) {
+        out = out + format_indented_block(paint_words(node.author_text, cfg.theme.meta, pol), 0, width);
+        has_header = true;
+    };
+    var[mut] about: str = node.about_text;
+    if (cfg.long_mode and .len(node.long_about_text) > 0) { about = node.long_about_text; };
+    if (.len(about) > 0) {
+        out = out + format_indented_block(paint_words(about, cfg.theme.description, pol), 0, width);
+        has_header = true;
+    };
+    if (has_header) { out = out + "\n"; };
+
+    var[mut] before_txt: str = node.before_help_text;
+    if (cfg.long_mode and .len(node.before_long_help_text) > 0) { before_txt = node.before_long_help_text; };
+    if (.len(before_txt) > 0) {
+        out = out + format_indented_block(paint_words(before_txt, cfg.theme.description, pol), 0, width) + "\n";
+    };
+
+    // 2. Usage.
+    var uline: str = render_usage_plain(cmd, cmd_id);
+    var styled_u: str = highlight_usage_line(uline, [bor]cfg.theme, pol);
+    if (libcolr::visible_len("Usage: " + uline) <= width) {
+        out = out + paint_with("Usage:", cfg.theme.header, pol) + " " + styled_u + "\n";
+    } else {
+        out = out + paint_with("Usage:", cfg.theme.header, pol) + "\n" + format_indented_block(styled_u, 2, width);
+    };
+
+    // 3. Arguments.
+    var[mut] pos_args: vec[Arg] = {};
+    var[mut] i: int = 0;
+    while (i < .len(eff)) {
+        if (help_arg_visible([bor]eff[i], cfg.show_hidden) and arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
+            pos_args.push(eff[i]);
+        };
+        i = i + 1;
+    };
+    var sorted_pos: vec[Arg] = stable_sort_args([bor]pos_args);
+    if (.len(sorted_pos) > 0) {
+        var[mut] pos_lefts: vec[str] = {};
+        var[mut] pos_rights: vec[str] = {};
+        var[mut] pos_max: int = 0;
         i = 0;
-        while (i < .len(opt_lefts)) {
-            out = out + format_two_col_row(opt_lefts[i], opt_rights[i], col, width);
+        while (i < .len(sorted_pos)) {
+            var a: Arg = sorted_pos[i];
+            var vname: str = help_value_placeholder([bor]a);
+            var[mut] tok: str = "[" + vname + "]";
+            if (a.required) { tok = "<" + vname + ">"; };
+            if (a.multiple or a.max_args == 0 - 1) { tok = tok + "..."; };
+            var lstr: str = "  " + paint_with(tok, cfg.theme.placeholder, pol);
+            if (libcolr::visible_len(lstr) > pos_max) { pos_max = libcolr::visible_len(lstr); };
+            pos_lefts.push(lstr);
+            pos_rights.push(styled_arg_right([bor]a, cfg.long_mode, env, [bor]cfg.theme, pol));
+            i = i + 1;
+        };
+        out = out + "\n" + paint_with("Arguments:", cfg.theme.header, pol) + "\n";
+        var col: int = compute_column_width(pos_max, width);
+        i = 0;
+        while (i < .len(pos_lefts)) {
+            out = out + format_two_col_row(pos_lefts[i], pos_rights[i], col, width);
+            if (cfg.long_mode and arg_has_rich_pv_help([bor]sorted_pos[i])) {
+                out = out + render_pv_help_lines_styled([bor]sorted_pos[i], col, width, [bor]cfg.theme, pol);
+            };
             i = i + 1;
         };
     };
 
-    // 5. Commands.
-    if (has_visible_children(cmd, cmd_id, cfg.show_hidden)) {
-        var cn: int = .len(node.child_ids);
-        var[mut] cmd_lefts: vec[str] = {};
-        var[mut] cmd_rights: vec[str] = {};
-        var[mut] cmd_max: int = 0;
-        var[mut] has_help_sub: bol = false;
+    // 4. Categorized Options.
+    var[mut] local_opts: vec[Arg] = {};
+    var[mut] global_opts: vec[Arg] = {};
+    i = 0;
+    while (i < .len(eff)) {
+        var a: Arg = eff[i];
+        if (help_arg_visible([bor]a, cfg.show_hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos) and .len(a.help_heading) == 0) {
+            if (cmd_id > 0 and i >= local_cnt) {
+                global_opts.push(a);
+            } else {
+                local_opts.push(a);
+            };
+        };
+        i = i + 1;
+    };
+    out = out + render_styled_option_section("Options", [bor]local_opts, not node.disable_help_flag, node.disable_help_short, has_ver, cfg, env, width, pol);
+
+    var headings: vec[str] = collect_custom_headings([bor]eff, cfg.show_hidden);
+    var[mut] hi: int = 0;
+    while (hi < .len(headings)) {
+        var htitle: str = headings[hi];
+        var[mut] hargs: vec[Arg] = {};
         i = 0;
-        while (i < cn) {
-            var cid: int = node.child_ids[i];
-            var child: CommandNode = cmd.nodes[cid];
-            if (child.name == "help") { has_help_sub = true; };
-            if (cfg.show_hidden or not child.hidden) {
-                var lstr: str = "  " + paint_with(child.name, cfg.theme.literal, pol);
-                if (libcolr::visible_len(lstr) > cmd_max) { cmd_max = libcolr::visible_len(lstr); };
-                var[mut] rstr: str = child.about_text;
-                if (.len(child.aliases) > 0) {
-                    var tag: str = paint_words("[aliases: " + std::strn::join(child.aliases, ", ") + "]", cfg.theme.meta, pol);
-                    if (.len(rstr) > 0) { rstr = rstr + " " + tag; } else { rstr = tag; };
-                };
-                cmd_lefts.push(lstr);
-                cmd_rights.push(rstr);
+        while (i < .len(eff)) {
+            if (help_arg_visible([bor]eff[i], cfg.show_hidden) and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos) and eff[i].help_heading == htitle) {
+                hargs.push(eff[i]);
             };
             i = i + 1;
         };
-        if (not has_help_sub) {
-            var hl: str = "  " + paint_with("help", cfg.theme.literal, pol);
-            if (libcolr::visible_len(hl) > cmd_max) { cmd_max = libcolr::visible_len(hl); };
-            cmd_lefts.push(hl);
-            cmd_rights.push("Print this message or the help of the given subcommand(s)");
-        };
-        out = out + "\n" + paint_with("Commands:", cfg.theme.header, pol) + "\n";
-        var col: int = compute_column_width(cmd_max, width);
+        out = out + render_styled_option_section(htitle, [bor]hargs, false, false, false, cfg, env, width, pol);
+        hi = hi + 1;
+    };
+
+    if (.len(global_opts) > 0) {
+        out = out + render_styled_option_section("Global Options", [bor]global_opts, false, false, false, cfg, env, width, pol);
+    };
+
+    // 5. Categorized Commands.
+    if (has_visible_children(cmd, cmd_id, cfg.show_hidden)) {
+        var cn: int = .len(node.child_ids);
+        var[mut] has_help_sub: bol = false;
         i = 0;
-        while (i < .len(cmd_lefts)) {
-            out = out + format_two_col_row(cmd_lefts[i], cmd_rights[i], col, width);
+        while (i < cn) {
+            if (cmd.nodes[node.child_ids[i]].name == "help") { has_help_sub = true; };
             i = i + 1;
         };
+        var[mut] grouped_rendered: bol = false;
+        var[mut] cgi: int = 0;
+        while (cgi < .len(node.command_groups)) {
+            var cg: CommandGroup = node.command_groups[cgi];
+            var[mut] gcids: vec[int] = {};
+            i = 0;
+            while (i < cn) {
+                var cid: int = node.child_ids[i];
+                if (help_cmd_visible([bor]cmd.nodes[cid], cfg.show_hidden) and cmd.nodes[cid].group_id == cg.id) {
+                    gcids.push(cid);
+                };
+                i = i + 1;
+            };
+            if (.len(gcids) > 0) {
+                out = out + render_styled_cmd_section(cmd, cg.title, [bor]gcids, false, [bor]cfg.theme, width, pol);
+                grouped_rendered = true;
+            };
+            cgi = cgi + 1;
+        };
+        var[mut] ungrouped: vec[int] = {};
+        i = 0;
+        while (i < cn) {
+            var cid: int = node.child_ids[i];
+            if (help_cmd_visible([bor]cmd.nodes[cid], cfg.show_hidden)) {
+                if (.len(cmd.nodes[cid].group_id) == 0 or not cmd_group_list_has_id([bor]node.command_groups, cmd.nodes[cid].group_id)) {
+                    ungrouped.push(cid);
+                };
+            };
+            i = i + 1;
+        };
+        var[mut] rem_heading: str = "Commands";
+        if (.len(node.subcommand_help_heading) > 0) {
+            rem_heading = node.subcommand_help_heading;
+        } else if (grouped_rendered) {
+            rem_heading = "Additional Commands";
+        };
+        out = out + render_styled_cmd_section(cmd, rem_heading, [bor]ungrouped, not has_help_sub, [bor]cfg.theme, width, pol);
     };
 
     // 6. Environment.
@@ -691,15 +1213,25 @@ pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig
     var[mut] env_rights: vec[str] = {};
     var[mut] env_max: int = 0;
     i = 0;
-    while (i < en) {
+    while (i < .len(eff)) {
         var a: Arg = eff[i];
-        if ((cfg.show_hidden or not a.hidden) and .len(a.env_var) > 0) {
+        if (help_arg_visible([bor]a, cfg.show_hidden) and .len(a.env_var) > 0 and not a.hide_env) {
             var lstr: str = "  " + paint_with(a.env_var, cfg.theme.placeholder, pol);
             if (libcolr::visible_len(lstr) > env_max) { env_max = libcolr::visible_len(lstr); };
-            var[mut] rstr: str = help_arg_desc([bor]a, cfg.long_mode);
-            if (.len(rstr) == 0) { rstr = "Sets " + arg_label([bor]a); };
-            if (a.has_default) {
-                rstr = rstr + " " + paint_words("[default: " + a.default_value + "]", cfg.theme.meta, pol);
+            var[mut] rstr: str = paint_words(help_arg_desc([bor]a, cfg.long_mode), cfg.theme.description, pol);
+            if (.len(rstr) == 0) { rstr = paint_words("Sets " + arg_label([bor]a), cfg.theme.description, pol); };
+            if (a.has_default and not a.hide_default_value) {
+                rstr = rstr + " " + paint_meta_tag("[default: " + a.default_value + "]", [bor]cfg.theme, pol);
+            };
+            if (not a.hide_env_values) {
+                when (lookup_env(env, a.env_var)) {
+                    on (ev) {
+                        if (.len(ev) > 0) {
+                            rstr = rstr + " " + paint_meta_tag("[current: " + ev + "]", [bor]cfg.theme, pol);
+                        };
+                    }
+                    * { }
+                };
             };
             env_lefts.push(lstr);
             env_rights.push(rstr);
@@ -716,23 +1248,30 @@ pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig
         };
     };
 
-    // 7. Examples and after_help.
+    // 7. Syntax-highlighted Examples and after_help / after_long_help.
     if (.len(node.examples) > 0) {
         out = out + "\n" + paint_with("Examples:", cfg.theme.header, pol) + "\n";
         i = 0;
         while (i < .len(node.examples)) {
-            out = out + format_indented_block(node.examples[i], 2, width);
+            out = out + format_indented_block(highlight_example_line(node.examples[i], [bor]cfg.theme, pol), 2, width);
             i = i + 1;
         };
     };
-    if (.len(node.after_help_text) > 0) {
-        out = out + "\n" + format_indented_block(node.after_help_text, 0, width);
+    var[mut] after_txt: str = node.after_help_text;
+    if (cfg.long_mode and .len(node.after_long_help_text) > 0) { after_txt = node.after_long_help_text; };
+    if (.len(after_txt) > 0) {
+        out = out + "\n" + format_indented_block(paint_words(after_txt, cfg.theme.description, pol), 0, width);
     };
 
     return out;
 };
 
-// Convenience wrapper rendering styled help for a command path node with explicit mode and width.
+pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig, pol[bor]: libcolr::ColorPolicy): str = {
+    var empty_env: vec[EnvPair] = {};
+    return render_help_styled_with_env(cmd, cmd_id, cfg, [bor]empty_env, pol);
+};
+
+// Convenience wrapper rendering styled help for a command path node using its effective theme.
 pro[exp] render_help_for_path_styled(
     cmd[bor]: Command,
     cmd_id: int,
@@ -743,7 +1282,59 @@ pro[exp] render_help_for_path_styled(
     var[mut] cfg: HelpConfig = help_config_default();
     cfg.long_mode = long_mode;
     cfg.width = clamp_help_width(width);
+    cfg.theme = effective_theme(cmd, cmd_id);
     return render_help_styled(cmd, cmd_id, [bor]cfg, pol);
+};
+
+// Plain and styled error diagnostics with quoted-subject and usage highlighting.
+fun error_tip_line_plain(err[bor]: ArgError): str = {
+    if (.len(err.suggestion) == 0) { return ""; };
+    if (std::strn::starts_with(err.suggestion, "did you mean ")) { return err.suggestion; };
+    when (err.kind) {
+        is(ArgErrorKind::UnknownArgument) { return "a similar argument exists: '" + err.suggestion + "'"; }
+        is(ArgErrorKind::UnknownSubcommand) { return "a similar subcommand exists: '" + err.suggestion + "'"; }
+        is(ArgErrorKind::InvalidChoice) { return "a similar value exists: '" + err.suggestion + "'"; }
+        * { return err.suggestion; }
+    };
+};
+
+fun[exp] render_error_plain(err[bor]: ArgError): str = {
+    var[mut] out: str = "error: " + err.detail + "\n";
+    var tip: str = error_tip_line_plain(err);
+    if (.len(tip) > 0) {
+        out = out + "\n  tip: " + tip + "\n";
+    };
+    if (.len(err.usage_line) > 0) {
+        out = out + "\nUsage: " + err.usage_line + "\n";
+    };
+    out = out + "\nFor more information, try '--help'.\n";
+    return out;
+};
+
+pro[] highlight_quoted_spans(text: str, st: libcolr::Style, pol[bor]: libcolr::ColorPolicy): str = {
+    if (.len(text) == 0 or not pol.enabled) { return text; };
+    var n: int = .len(text);
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (std::strn::byte_at(text, i) == 39) {
+            var[mut] j: int = i + 1;
+            while (j < n and std::strn::byte_at(text, j) != 39) { j = j + 1; };
+            if (j < n and j > i + 1) {
+                var inner: str = std::strn::sub(text, i + 1, j - i - 1);
+                out = out + "'" + paint_with(inner, st, pol) + "'";
+                i = j + 1;
+            } else {
+                out = out + "'";
+                i = i + 1;
+            };
+        } else {
+            var st_i: int = i;
+            while (i < n and std::strn::byte_at(text, i) != 39) { i = i + 1; };
+            out = out + std::strn::sub(text, st_i, i - st_i);
+        };
+    };
+    return out;
 };
 
 // Styled error renderer with custom HelpTheme; strip_ansi(output) equals render_error_plain.
@@ -753,11 +1344,14 @@ pro[exp] render_error_styled_with_theme(
     pol[bor]: libcolr::ColorPolicy,
 ): str = {
     if (not pol.enabled) { return render_error_plain(err); };
-    var[mut] out: str = paint_with("error:", theme.error, pol) + " " + err.detail + "\n";
+    var[mut] out: str = paint_with("error:", theme.error, pol) + " " + highlight_quoted_spans(err.detail, theme.error_subject, pol) + "\n";
     if (.len(err.suggestion) > 0) {
-        var[mut] tip_body: str = err.suggestion;
-        if (not std::strn::starts_with(err.suggestion, "did you mean ")) {
+        var[mut] tip_body: str = "";
+        if (std::strn::starts_with(err.suggestion, "did you mean ")) {
+            tip_body = highlight_quoted_spans(err.suggestion, theme.literal, pol);
+        } else {
             var styled_sugg: str = "'" + paint_with(err.suggestion, theme.literal, pol) + "'";
+            tip_body = err.suggestion;
             when (err.kind) {
                 is(ArgErrorKind::UnknownArgument) { tip_body = "a similar argument exists: " + styled_sugg; }
                 is(ArgErrorKind::UnknownSubcommand) { tip_body = "a similar subcommand exists: " + styled_sugg; }
@@ -768,14 +1362,131 @@ pro[exp] render_error_styled_with_theme(
         out = out + "\n  " + paint_with("tip:", theme.tip, pol) + " " + tip_body + "\n";
     };
     if (.len(err.usage_line) > 0) {
-        out = out + "\n" + paint_with("Usage:", theme.header, pol) + " " + err.usage_line + "\n";
+        out = out + "\n" + paint_with("Usage:", theme.header, pol) + " " + highlight_usage_line(err.usage_line, theme, pol) + "\n";
     };
     out = out + "\nFor more information, try '" + paint_with("--help", theme.literal, pol) + "'.\n";
     return out;
 };
 
-// Styled error renderer using default HelpTheme; strip_ansi(output) equals render_error_plain.
 pro[exp] render_error_styled(err[bor]: ArgError, pol[bor]: libcolr::ColorPolicy): str = {
     var theme: HelpTheme = help_theme_default();
     return render_error_styled_with_theme(err, [bor]theme, pol);
+};
+
+// Plain and styled deprecation / runtime warning renderers.
+fun warning_body_text(msg: str): str = {
+    if (std::strn::starts_with(msg, "warning: ")) {
+        return std::strn::sub(msg, 9, .len(msg) - 9);
+    };
+    return msg;
+};
+
+fun[exp] render_warning_plain(msg: str): str = {
+    return "warning: " + warning_body_text(msg) + "\n";
+};
+
+pro[exp] render_warning_styled(msg: str, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+    if (not pol.enabled) { return render_warning_plain(msg); };
+    var body: str = warning_body_text(msg);
+    return paint_with("warning:", theme.warning, pol) + " " + highlight_quoted_spans(body, theme.error_subject, pol) + "\n";
+};
+
+// Unicode command hierarchy tree renderers (plain & libcolr-styled with strict strip_ansi parity).
+fun tree_visible_children(cmd[bor]: Command, nid: int): vec[int] = {
+    var cids: vec[int] = cmd.nodes[nid].child_ids;
+    var[mut] vis: vec[int] = {};
+    var[mut] i: int = 0;
+    while (i < .len(cids)) {
+        if (help_cmd_visible([bor]cmd.nodes[cids[i]], false)) {
+            vis.push(cids[i]);
+        };
+        i = i + 1;
+    };
+    return stable_sort_child_ids(cmd, [bor]vis);
+};
+
+fun render_tree_node_plain(cmd[bor]: Command, nid: int, prefix: str, depth: int): str = {
+    if (depth > 32 or nid < 0 or nid >= .len(cmd.nodes)) { return ""; };
+    var vis: vec[int] = tree_visible_children(cmd, nid);
+    var vn: int = .len(vis);
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < vn) {
+        var cid: int = vis[i];
+        var ch: CommandNode = cmd.nodes[cid];
+        var is_last: bol = (i + 1 == vn);
+        var[mut] conn: str = "├── ";
+        var[mut] next_pfx: str = prefix + "│   ";
+        if (is_last) {
+            conn = "└── ";
+            next_pfx = prefix + "    ";
+        };
+        var[mut] line: str = prefix + conn + ch.name;
+        if (.len(ch.aliases) > 0) {
+            line = line + " [aliases: " + std::strn::join(ch.aliases, ", ") + "]";
+        };
+        if (.len(ch.about_text) > 0) {
+            line = line + "  " + ch.about_text;
+        };
+        out = out + line + "\n";
+        out = out + render_tree_node_plain(cmd, cid, next_pfx, depth + 1);
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] render_tree_plain(cmd[bor]: Command): str = {
+    if (.len(cmd.nodes) == 0) { return ""; };
+    var root: CommandNode = cmd.nodes[0];
+    var[mut] hdr: str = root.name;
+    if (.len(root.version_text) > 0) { hdr = hdr + " " + root.version_text; };
+    if (.len(root.about_text) > 0) { hdr = hdr + "  " + root.about_text; };
+    return hdr + "\n" + render_tree_node_plain(cmd, 0, "", 0);
+};
+
+pro[] render_tree_node_styled(
+    cmd[bor]: Command,
+    nid: int,
+    prefix: str,
+    depth: int,
+    theme[bor]: HelpTheme,
+    pol[bor]: libcolr::ColorPolicy,
+): str = {
+    if (depth > 32 or nid < 0 or nid >= .len(cmd.nodes)) { return ""; };
+    var vis: vec[int] = tree_visible_children(cmd, nid);
+    var vn: int = .len(vis);
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < vn) {
+        var cid: int = vis[i];
+        var ch: CommandNode = cmd.nodes[cid];
+        var is_last: bol = (i + 1 == vn);
+        var[mut] conn: str = "├── ";
+        var[mut] next_pfx: str = prefix + "│   ";
+        if (is_last) {
+            conn = "└── ";
+            next_pfx = prefix + "    ";
+        };
+        var[mut] line: str = paint_with(prefix + conn, theme.meta, pol) + paint_with(ch.name, theme.literal, pol);
+        if (.len(ch.aliases) > 0) {
+            line = line + " " + paint_meta_tag("[aliases: " + std::strn::join(ch.aliases, ", ") + "]", theme, pol);
+        };
+        if (.len(ch.about_text) > 0) {
+            line = line + "  " + paint_words(ch.about_text, theme.description, pol);
+        };
+        out = out + line + "\n";
+        out = out + render_tree_node_styled(cmd, cid, next_pfx, depth + 1, theme, pol);
+        i = i + 1;
+    };
+    return out;
+};
+
+pro[exp] render_tree_styled(cmd[bor]: Command, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+    if (not pol.enabled) { return render_tree_plain(cmd); };
+    if (.len(cmd.nodes) == 0) { return ""; };
+    var root: CommandNode = cmd.nodes[0];
+    var[mut] hdr: str = paint_with(root.name, theme.banner, pol);
+    if (.len(root.version_text) > 0) { hdr = hdr + " " + paint_with(root.version_text, theme.meta, pol); };
+    if (.len(root.about_text) > 0) { hdr = hdr + "  " + paint_words(root.about_text, theme.description, pol); };
+    return hdr + "\n" + render_tree_node_styled(cmd, 0, "", 0, theme, pol);
 };

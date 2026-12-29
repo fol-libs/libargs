@@ -1,0 +1,184 @@
+// Unit tests for M12: 5 libcolr themes, categorized help, env values, highlighted examples, warnings, and tree.
+
+fun build_m12_showcase_cmd(): libargs::Command = {
+    return libargs::cmd_new("atlas")
+    .with_version("2.0.0")
+    .about("Cloud deployment orchestrator")
+    .before_help("Short banner note")
+    .before_long_help("Long banner note for detailed help")
+    .after_help("Short footer")
+    .after_long_help("Extended footer with docs link")
+    .subcommand_value_name("ACTION")
+    .theme(libargs::help_theme_nord())
+    .command_group("core", "Core Commands")
+    .command_group("ops", "Operations")
+    .persistent_arg(libargs::flag("verbose").short("v").count(true).help("Increase logging"))
+    .arg(libargs::option("host").display_order(2).help_heading("Network Options").env("ATLAS_HOST").default_val("localhost").help("API host"))
+    .arg(libargs::option("port").display_order(1).help_heading("Network Options").env("ATLAS_PORT").hide_env_values(true).default_val("443").help("API port"))
+    .arg(libargs::option("secret").env("ATLAS_SECRET").hide_env(true).default_val("none").hide_default_value(true).help("Auth token"))
+    .arg(libargs::option("format")
+        .possible_value(libargs::possible_val("json").help("Emit compact JSON"))
+        .possible_value(libargs::possible_val("yaml").help("Emit YAML document"))
+        .possible_value(libargs::possible_val("raw").hidden(true))
+        .help("Output format"))
+    .arg(libargs::option("hidden-vals").possible_values({ "a", "b" }).hide_possible_values(true).help("Hidden choices"))
+    .arg(libargs::flag("legacy-flag").deprecated("use --format").help("Old switch"))
+    .example("$ atlas deploy --host api.local <APP> # deploy app to cluster")
+    .subcommand(libargs::cmd_new("deploy").group("core").display_order(2).alias("dep").about("Deploy service")
+        .theme(libargs::help_theme_catppuccin())
+        .arg(libargs::flag("dry-run").help("Preview changes"))
+        .subcommand(libargs::cmd_new("canary").about("Canary rollout"))
+        .subcommand(libargs::cmd_new("full").about("Full rollout")))
+    .subcommand(libargs::cmd_new("init").group("core").display_order(1).about("Initialize workspace"))
+    .subcommand(libargs::cmd_new("status").group("ops").about("Show cluster status"))
+    .subcommand(libargs::cmd_new("doctor").about("Run diagnostics"))
+    .subcommand(libargs::cmd_new("old-cmd").deprecated("use status").about("Legacy status"))
+    .subcommand(libargs::cmd_new("secret-cmd").hidden(true).about("Hidden internal"));
+};
+
+pro[] run_expansion_m12_tests(): int = {
+    var[mut] bad: int = 0;
+    var cmd: libargs::Command = build_m12_showcase_cmd();
+    var pol: libcolr::ColorPolicy = libcolr::policy_truecolor();
+    var pol_plain: libcolr::ColorPolicy = libcolr::policy_plain();
+    var env: vec[libargs::EnvPair] = {
+        { key = "ATLAS_HOST", val = "prod.internal" },
+        { key = "ATLAS_PORT", val = "8443" },
+        { key = "ATLAS_SECRET", val = "topsecret" },
+    };
+
+    // 1. All 5 built-in themes preserve strip_ansi(styled) == plain across root help, subcommand help, error, warning, and tree.
+    var themes: vec[libargs::HelpTheme] = {
+        libargs::help_theme_default(),
+        libargs::help_theme_vivid(),
+        libargs::help_theme_nord(),
+        libargs::help_theme_catppuccin(),
+        libargs::help_theme_monochrome(),
+    };
+    var cfg_plain: libargs::HelpConfig = libargs::help_config_default();
+    var plain_root: str = libargs::render_help_plain_with_env([bor]cmd, 0, [bor]cfg_plain, [bor]env);
+    var dep_id: int = libargs::cmd_find_child([bor]cmd, 0, "deploy");
+    var plain_sub: str = libargs::render_help_plain_with_env([bor]cmd, dep_id, [bor]cfg_plain, [bor]env);
+    var plain_tree: str = libargs::render_tree_plain([bor]cmd);
+    var sample_err: libargs::ArgError = {
+        kind = libargs::ArgErrorKind::UnknownArgument,
+        command_id = 0,
+        command_path = "atlas",
+        subject = "--prto",
+        detail = "unexpected argument '--prto' found",
+        suggestion = "--port",
+        usage_line = libargs::render_usage_plain([bor]cmd, 0),
+    };
+    var plain_err: str = libargs::render_error_plain([bor]sample_err);
+    var plain_warn: str = libargs::render_warning_plain("argument '--legacy-flag' is deprecated: use --format");
+
+    var[mut] all_themes_ok: bol = true;
+    var[mut] ti: int = 0;
+    while (ti < .len(themes)) {
+        var[mut] tcfg: libargs::HelpConfig = libargs::help_config_default();
+        tcfg.theme = themes[ti];
+        var sr: str = libargs::render_help_styled_with_env([bor]cmd, 0, [bor]tcfg, [bor]env, [bor]pol);
+        var ss: str = libargs::render_help_styled_with_env([bor]cmd, dep_id, [bor]tcfg, [bor]env, [bor]pol);
+        var se: str = libargs::render_error_styled_with_theme([bor]sample_err, [bor]themes[ti], [bor]pol);
+        var sw: str = libargs::render_warning_styled("warning: argument '--legacy-flag' is deprecated: use --format", [bor]themes[ti], [bor]pol);
+        var st: str = libargs::render_tree_styled([bor]cmd, [bor]themes[ti], [bor]pol);
+        if (not std::strn::contains(sr, "\e[") or libcolr::strip_ansi(sr) != plain_root) { all_themes_ok = false; };
+        if (not std::strn::contains(ss, "\e[") or libcolr::strip_ansi(ss) != plain_sub) { all_themes_ok = false; };
+        if (not std::strn::contains(se, "\e[") or libcolr::strip_ansi(se) != plain_err) { all_themes_ok = false; };
+        if (not std::strn::contains(sw, "\e[") or libcolr::strip_ansi(sw) != plain_warn) { all_themes_ok = false; };
+        if (not std::strn::contains(st, "\e[") or libcolr::strip_ansi(st) != plain_tree) { all_themes_ok = false; };
+        ti = ti + 1;
+    };
+    var mono_cfg: libargs::HelpConfig = {
+        width = 80,
+        show_hidden = false,
+        long_mode = true,
+        theme = libargs::help_theme_monochrome(),
+    };
+    var mono_out: str = libargs::render_help_styled([bor]cmd, 0, [bor]mono_cfg, [bor]pol);
+    var vivid_cfg: libargs::HelpConfig = {
+        width = 80,
+        show_hidden = false,
+        long_mode = true,
+        theme = libargs::help_theme_vivid(),
+    };
+    var vivid_out: str = libargs::render_help_styled([bor]cmd, 0, [bor]vivid_cfg, [bor]pol);
+    bad = bad + expect_true("M12 all 5 built-in themes render ANSI and preserve strip_ansi(styled) == plain across help/error/warning/tree",
+        all_themes_ok
+        and (std::strn::contains(vivid_out, "38:2:") or std::strn::contains(vivid_out, "38;2;"))
+        and not std::strn::contains(mono_out, "38:2:")
+        and not std::strn::contains(mono_out, "38;2;"));
+
+    // 2. Categorized sections, display_order, before/after help, subcommand_value_name, PossibleValue help, hide_* flags, live env values.
+    var port_pos: int = std::strn::find(plain_root, "--port");
+    var host_pos: int = std::strn::find(plain_root, "--host");
+    var init_pos: int = std::strn::find(plain_root, "  init");
+    var dep_pos: int = std::strn::find(plain_root, "  deploy");
+    var[mut] cfg_short: libargs::HelpConfig = libargs::help_config_default();
+    cfg_short.long_mode = false;
+    var short_root: str = libargs::render_help_plain_with_env([bor]cmd, 0, [bor]cfg_short, [bor]env);
+    var[mut] cfg_hidden: libargs::HelpConfig = libargs::help_config_default();
+    cfg_hidden.show_hidden = true;
+    var hidden_root: str = libargs::render_help_plain([bor]cmd, 0, [bor]cfg_hidden);
+
+    bad = bad + expect_true("M12 categorized help renders headings, groups, display_order, PossibleValue help, hide_*, env values, before/after",
+        std::strn::contains(plain_root, "Long banner note for detailed help")
+        and std::strn::contains(plain_root, "Extended footer with docs link")
+        and std::strn::contains(short_root, "Short banner note")
+        and std::strn::contains(short_root, "Short footer")
+        and std::strn::contains(plain_root, "[ACTION]")
+        and std::strn::contains(plain_root, "Network Options:")
+        and port_pos >= 0 and host_pos >= 0 and port_pos < host_pos
+        and std::strn::contains(plain_root, "Core Commands:")
+        and std::strn::contains(plain_root, "Operations:")
+        and std::strn::contains(plain_root, "Additional Commands:")
+        and init_pos >= 0 and dep_pos >= 0 and init_pos < dep_pos
+        and std::strn::contains(plain_sub, "Global Options:")
+        and std::strn::contains(plain_sub, "--verbose")
+        and std::strn::contains(plain_root, "Possible values:")
+        and std::strn::contains(plain_root, "- json: Emit compact JSON")
+        and not std::strn::contains(plain_root, "- raw")
+        and std::strn::contains(short_root, "[possible values: json, yaml]")
+        and std::strn::contains(plain_root, "[env: ATLAS_HOST=prod.internal]")
+        and std::strn::contains(plain_root, "[env: ATLAS_PORT]")
+        and not std::strn::contains(plain_root, "8443")
+        and not std::strn::contains(plain_root, "ATLAS_SECRET")
+        and not std::strn::contains(plain_root, "[default: none]")
+        and not std::strn::contains(plain_root, "[possible values: a, b]")
+        and not std::strn::contains(plain_root, "legacy-flag")
+        and not std::strn::contains(plain_root, "old-cmd")
+        and std::strn::contains(hidden_root, "[deprecated: use --format]")
+        and std::strn::contains(hidden_root, "[deprecated: use status]"));
+
+    // 3. effective_theme inheritance + render_warning_plain/styled + error subject/usage highlighting.
+    var st_id: int = libargs::cmd_find_child([bor]cmd, 0, "status");
+    var th_root: libargs::HelpTheme = libargs::effective_theme([bor]cmd, 0);
+    var th_dep: libargs::HelpTheme = libargs::effective_theme([bor]cmd, dep_id);
+    var th_st: libargs::HelpTheme = libargs::effective_theme([bor]cmd, st_id);
+    var err_styled: str = libargs::render_error_styled_with_theme([bor]sample_err, [bor]th_dep, [bor]pol);
+    var warn_plain_dedup: str = libargs::render_warning_plain("warning: old option");
+    var warn_styled_plain_pol: str = libargs::render_warning_styled("old option", [bor]th_root, [bor]pol_plain);
+    var nord_th: libargs::HelpTheme = libargs::help_theme_nord();
+    var cat_th: libargs::HelpTheme = libargs::help_theme_catppuccin();
+    bad = bad + expect_true("M12 effective_theme inherits/overrides, error highlights subjects/usage, warning dedups prefix",
+        libcolr::style_eq([bor]th_root.banner, [bor]nord_th.banner)
+        and libcolr::style_eq([bor]th_dep.banner, [bor]cat_th.banner)
+        and libcolr::style_eq([bor]th_st.banner, [bor]nord_th.banner)
+        and (std::strn::contains(err_styled, "38:2:") or std::strn::contains(err_styled, "38;2;"))
+        and libcolr::strip_ansi(err_styled) == plain_err
+        and warn_plain_dedup == "warning: old option\n"
+        and warn_styled_plain_pol == "warning: old option\n");
+
+    // 4. Unicode command hierarchy tree renderer.
+    bad = bad + expect_true("M12 Unicode command tree renders connectors, aliases, nested children, and hides deprecated/hidden",
+        std::strn::starts_with(plain_tree, "atlas 2.0.0  Cloud deployment orchestrator\n")
+        and std::strn::contains(plain_tree, "├── init  Initialize workspace\n")
+        and std::strn::contains(plain_tree, "├── deploy [aliases: dep]  Deploy service\n")
+        and std::strn::contains(plain_tree, "│   ├── canary  Canary rollout\n")
+        and std::strn::contains(plain_tree, "│   └── full  Full rollout\n")
+        and std::strn::contains(plain_tree, "└── doctor  Run diagnostics\n")
+        and not std::strn::contains(plain_tree, "old-cmd")
+        and not std::strn::contains(plain_tree, "secret-cmd"));
+
+    return bad;
+};
