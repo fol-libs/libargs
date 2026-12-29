@@ -1,10 +1,64 @@
-// Hosted OS shell wrappers: color policy, terminal width, argv/env collection, and run_or_exit.
+// Hosted OS shell wrappers: stdout/stderr color policy, terminal width, argv/env collection, and run_outcome.
+
+// Resolve effective ColorMode for a command node (subcommand Always/Never overrides ancestor).
+fun[exp] effective_color_mode(cmd[bor]: Command, cmd_id: int): ColorMode = {
+    var n: int = .len(cmd.nodes);
+    if (n == 0) { return ColorMode::Auto; };
+    var[mut] cur: int = cmd_id;
+    if (cur < 0 or cur >= n) { cur = 0; };
+    var cm_auto: ColorMode = ColorMode::Auto;
+    var[mut] steps: int = 0;
+    while (cur >= 0 and cur < n and steps < n) {
+        var cm: ColorMode = cmd.nodes[cur].color_mode;
+        if (not color_mode_eq([bor]cm, [bor]cm_auto)) {
+            return cm;
+        };
+        cur = cmd.nodes[cur].parent;
+        steps = steps + 1;
+    };
+    return ColorMode::Auto;
+};
 
 pro[exp] resolve_color_policy(mode: ColorMode): libcolr::ColorPolicy = {
     when (mode) {
         is(ColorMode::Never) { return libcolr::policy_plain(); }
         is(ColorMode::Always) { return libcolr::detect_policy_with_override(libcolr::OVERRIDE_FORCE_ON); }
         is(ColorMode::Auto) { return libcolr::detect_policy(); }
+    };
+};
+
+// Resolve color policy evaluated against STDERR TTY status (fd 2).
+pro[exp] resolve_stderr_color_policy(mode: ColorMode): libcolr::ColorPolicy = {
+    when (mode) {
+        is(ColorMode::Never) { return libcolr::policy_plain(); }
+        is(ColorMode::Always) {
+            return libcolr::detect_policy_from_env(
+                std::os::env("NO_COLOR"),
+                std::os::env("CLICOLOR"),
+                std::os::env("CLICOLOR_FORCE"),
+                std::os::env("FORCE_COLOR"),
+                std::os::env("TERM"),
+                std::os::env("COLORTERM"),
+                std::os::env("TERM_EXT_OSC"),
+                std::os::env("NO_OSC44XXX"),
+                std::term::isatty(2),
+                libcolr::OVERRIDE_FORCE_ON,
+            );
+        }
+        is(ColorMode::Auto) {
+            return libcolr::detect_policy_from_env(
+                std::os::env("NO_COLOR"),
+                std::os::env("CLICOLOR"),
+                std::os::env("CLICOLOR_FORCE"),
+                std::os::env("FORCE_COLOR"),
+                std::os::env("TERM"),
+                std::os::env("COLORTERM"),
+                std::os::env("TERM_EXT_OSC"),
+                std::os::env("NO_OSC44XXX"),
+                std::term::isatty(2),
+                libcolr::OVERRIDE_AUTO,
+            );
+        }
     };
 };
 
@@ -67,52 +121,68 @@ pro[exp] collect_os_env(cmd[bor]: Command): vec[EnvPair] = {
     return out;
 };
 
+fun active_help_width(cmd[bor]: Command, cmd_id: int): int = {
+    if (cmd_id >= 0 and cmd_id < .len(cmd.nodes) and cmd.nodes[cmd_id].help_width > 0) {
+        return cmd.nodes[cmd_id].help_width;
+    };
+    if (.len(cmd.nodes) > 0 and cmd.nodes[0].help_width > 0) {
+        return cmd.nodes[0].help_width;
+    };
+    return 0;
+};
+
 pro[exp] parse_os_with_policy(cmd[bor]: Command, pol[bor]: libcolr::ColorPolicy): ParseOutcome = {
     var argv: vec[str] = collect_os_argv();
     var env: vec[EnvPair] = collect_os_env(cmd);
     var det: DetailedParse = parse_argv_detailed(cmd, [bor]argv, [bor]env);
     when (det.outcome) {
         is(ParseOutcome::Help(_plain)) {
-            var[mut] cfg: HelpConfig = help_config_default();
-            cfg.long_mode = det.help_long;
-            var[mut] ov_w: int = 0;
-            if (det.help_cmd_id >= 0 and det.help_cmd_id < .len(cmd.nodes)) {
-                ov_w = cmd.nodes[det.help_cmd_id].help_width;
-            };
-            if (ov_w <= 0 and .len(cmd.nodes) > 0) { ov_w = cmd.nodes[0].help_width; };
-            cfg.width = detect_term_width(ov_w);
-            return ParseOutcome::Help(render_help_styled(cmd, det.help_cmd_id, [bor]cfg, pol));
+            var w: int = detect_term_width(active_help_width(cmd, det.help_cmd_id));
+            return ParseOutcome::Help(render_help_for_path_styled(cmd, det.help_cmd_id, det.help_long, w, pol));
         }
         * { return det.outcome; }
     };
 };
 
 pro[exp] parse_os(cmd[bor]: Command): ParseOutcome = {
-    var[mut] mode: ColorMode = ColorMode::Auto;
-    if (.len(cmd.nodes) > 0) { mode = cmd.nodes[0].color_mode; };
-    var pol: libcolr::ColorPolicy = resolve_color_policy(mode);
-    return parse_os_with_policy(cmd, [bor]pol);
+    var argv: vec[str] = collect_os_argv();
+    var env: vec[EnvPair] = collect_os_env(cmd);
+    var det: DetailedParse = parse_argv_detailed(cmd, [bor]argv, [bor]env);
+    when (det.outcome) {
+        is(ParseOutcome::Help(_plain)) {
+            var pol: libcolr::ColorPolicy = resolve_color_policy(effective_color_mode(cmd, det.help_cmd_id));
+            var w: int = detect_term_width(active_help_width(cmd, det.help_cmd_id));
+            return ParseOutcome::Help(render_help_for_path_styled(cmd, det.help_cmd_id, det.help_long, w, [bor]pol));
+        }
+        * { return det.outcome; }
+    };
 };
 
-// Parse process argv, print styled help/version to stdout or error to stderr, and return Matches on Ok.
-pro[exp] run_or_exit(cmd[bor]: Command): opt[Matches] = {
-    var[mut] mode: ColorMode = ColorMode::Auto;
-    if (.len(cmd.nodes) > 0) { mode = cmd.nodes[0].color_mode; };
-    var pol: libcolr::ColorPolicy = resolve_color_policy(mode);
-    var outcome: ParseOutcome = parse_os_with_policy(cmd, [bor]pol);
-    when (outcome) {
-        is(ParseOutcome::Ok(m)) { return m; }
-        is(ParseOutcome::Help(text)) {
-            var _w: str = std::io::write(text);
-            return nil;
+// Parse process argv, print styled help/version (stdout) or error (stderr), and return RunOutcome.
+pro[exp] run_outcome(cmd[bor]: Command): RunOutcome = {
+    var argv: vec[str] = collect_os_argv();
+    var env: vec[EnvPair] = collect_os_env(cmd);
+    var det: DetailedParse = parse_argv_detailed(cmd, [bor]argv, [bor]env);
+    when (det.outcome) {
+        is(ParseOutcome::Ok(m)) { return RunOutcome::Ok(m); }
+        is(ParseOutcome::Help(_plain)) {
+            var pol: libcolr::ColorPolicy = resolve_color_policy(effective_color_mode(cmd, det.help_cmd_id));
+            var cols: int = detect_term_width(active_help_width(cmd, det.help_cmd_id));
+            var _w: str = std::io::write(render_help_for_path_styled(cmd, det.help_cmd_id, det.help_long, cols, [bor]pol));
+            return RunOutcome::Exit(EXIT_OK);
         }
         is(ParseOutcome::Version(text)) {
             var _w: str = std::io::write(text + "\n");
-            return nil;
+            return RunOutcome::Exit(EXIT_OK);
         }
         is(ParseOutcome::Err(err)) {
-            var _e: str = std::io::write_err(render_error_styled([bor]err, [bor]pol));
-            return nil;
+            var err_pol: libcolr::ColorPolicy = resolve_stderr_color_policy(effective_color_mode(cmd, err.command_id));
+            var _e: str = std::io::write_err(render_error_styled([bor]err, [bor]err_pol));
+            return RunOutcome::Exit(EXIT_USAGE);
         }
     };
+};
+
+pro[exp] run_or_exit(cmd[bor]: Command): RunOutcome = {
+    return run_outcome(cmd);
 };

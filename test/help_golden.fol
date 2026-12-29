@@ -148,5 +148,82 @@ pro[] run_help_golden_tests(): int = {
         and libargs::detect_term_width(72) == 72
         and libargs::detect_term_width(240) == 160);
 
+    // 6. M7: SGR preservation across wrap_text line breaks (<SRC DEST> at width 40).
+    var sgr_input: str = libcolr::paint("Copy from <SRC DEST> into target directory").cyan().render_with([bor]pol_color);
+    var wrapped_sgr: vec[str] = libargs::wrap_text(sgr_input, 16);
+    var wrapped_plain: vec[str] = libargs::wrap_text("Copy from <SRC DEST> into target directory", 16);
+    var[mut] ok_sgr_wrap: bol = .len(wrapped_sgr) == .len(wrapped_plain) and .len(wrapped_sgr) >= 3;
+    var[mut] wi: int = 0;
+    while (wi < .len(wrapped_sgr) and ok_sgr_wrap) {
+        if (libcolr::visible_len(wrapped_sgr[wi]) > 16) { ok_sgr_wrap = false; };
+        if (not std::strn::contains(wrapped_sgr[wi], "\e[")) { ok_sgr_wrap = false; };
+        if (not std::strn::ends_with(wrapped_sgr[wi], "\e[0m")) { ok_sgr_wrap = false; };
+        if (libcolr::strip_ansi(wrapped_sgr[wi]) != wrapped_plain[wi]) { ok_sgr_wrap = false; };
+        wi = wi + 1;
+    };
+    bad = bad + expect_true("wrap_text closes and reopens active SGR across line breaks with exact plain parity", ok_sgr_wrap);
+
+    // 7. M7: Required options in Usage, --[no-], [aliases:], (required), hidden subcmd, subcmd version, custom theme, color_mode override.
+    var rich: libargs::Command = libargs::cmd_new("vb")
+    .with_version("0.2.0")
+    .color_mode(libargs::ColorMode::Never)
+    .arg(libargs::option("out").short("o").value_name("DIR").required(true).help("Output directory"))
+    .arg(libargs::option("bind").value_name("SRC DEST").num_args(2, 2).multiple(true).help("Bind mount source and destination"))
+    .arg(libargs::flag("color").negatable(true).alias("c").alias("colour").help("Color output"))
+    .subcommand(libargs::cmd_new("exec").with_version("2.0.0").alias("x").alias("run").color_mode(libargs::ColorMode::Always).about("Execute command"))
+    .subcommand(libargs::cmd_new("internal").hidden(true).about("Hidden helper"));
+
+    var exec_id: int = libargs::cmd_find_child([bor]rich, 0, "exec");
+    var[mut] cfg40: libargs::HelpConfig = libargs::help_config_default();
+    cfg40.width = 40;
+    var r_plain: str = libargs::render_help_plain([bor]rich, 0, [bor]cfg40);
+    var r_styled: str = libargs::render_help_for_path_styled([bor]rich, 0, true, 40, [bor]pol_color);
+    var r_plain80: str = libargs::render_help_plain([bor]rich, 0, [bor]cfg80);
+    var ex_plain: str = libargs::render_help_plain([bor]rich, exec_id, [bor]cfg80);
+    var ex_styled: str = libargs::render_help_for_path_styled([bor]rich, exec_id, true, 80, [bor]pol_color);
+
+    var r_usage: str = libargs::render_usage_plain([bor]rich, 0);
+    var cm_root: libargs::ColorMode = libargs::effective_color_mode([bor]rich, 0);
+    var cm_exec: libargs::ColorMode = libargs::effective_color_mode([bor]rich, exec_id);
+    var cm_never: libargs::ColorMode = libargs::ColorMode::Never;
+    var cm_always: libargs::ColorMode = libargs::ColorMode::Always;
+    var err_pol_n: libcolr::ColorPolicy = libargs::resolve_stderr_color_policy(libargs::ColorMode::Never);
+    var err_pol_a: libcolr::ColorPolicy = libargs::resolve_stderr_color_policy(libargs::ColorMode::Always);
+
+    var[mut] custom_theme: libargs::HelpTheme = libargs::help_theme_default();
+    custom_theme.error = libcolr::style_default().yellow().bold();
+    var sample_err: libargs::ArgError = {
+        kind = libargs::ArgErrorKind::UnknownArgument,
+        command_id = 0,
+        command_path = "vb",
+        subject = "--bad",
+        detail = "unexpected argument '--bad' found",
+        suggestion = "--bind",
+        usage_line = r_usage,
+    };
+    var custom_es: str = libargs::render_error_styled_with_theme([bor]sample_err, [bor]custom_theme, [bor]pol_color);
+    var custom_ep: str = libargs::render_error_plain([bor]sample_err);
+
+    bad = bad + expect_true("M7 help shows required option in Usage, --[no-], [aliases:], (required), omits hidden subcmd, subcmd version",
+        std::strn::contains(r_usage, "--out <DIR>")
+        and std::strn::contains(r_plain80, "--[no-]color")
+        and std::strn::contains(r_plain80, "(required)")
+        and std::strn::contains(r_plain80, "[aliases: -c, --colour]")
+        and not std::strn::contains(r_plain80, "internal")
+        and std::strn::contains(r_plain80, "[aliases: x, run]")
+        and all_lines_within_width(r_styled, 40)
+        and libcolr::strip_ansi(r_styled) == r_plain
+        and std::strn::contains(ex_plain, "vb exec 2.0.0")
+        and std::strn::contains(ex_plain, "-V, --version")
+        and libcolr::strip_ansi(ex_styled) == ex_plain);
+
+    bad = bad + expect_true("M7 custom error theme, stderr color policy, and subcommand color_mode override",
+        std::strn::contains(custom_es, "\e[")
+        and libcolr::strip_ansi(custom_es) == custom_ep
+        and libargs::color_mode_eq([bor]cm_root, [bor]cm_never)
+        and libargs::color_mode_eq([bor]cm_exec, [bor]cm_always)
+        and (not err_pol_n.enabled)
+        and err_pol_a.enabled);
+
     return bad;
 };

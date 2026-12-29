@@ -30,8 +30,34 @@ fun help_arg_desc(a[bor]: Arg, long_mode: bol): str = {
     return a.help_text;
 };
 
+fun help_arg_alias_list(a[bor]: Arg): str = {
+    var an: int = .len(a.aliases);
+    var[mut] parts: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < an) {
+        var al: str = a.aliases[i];
+        if (.len(al) == 1) {
+            parts.push("-" + al);
+        } else if (.len(al) > 1) {
+            parts.push("--" + al);
+        };
+        i = i + 1;
+    };
+    return std::strn::join(parts, ", ");
+};
+
 fun help_meta_tags(a[bor]: Arg): vec[str] = {
     var[mut] tags: vec[str] = {};
+    var k_pos: ArgKind = ArgKind::Positional;
+    if (a.required and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+        tags.push("(required)");
+    };
+    if (.len(a.aliases) > 0) {
+        var alist: str = help_arg_alias_list(a);
+        if (.len(alist) > 0) {
+            tags.push("[aliases: " + alist + "]");
+        };
+    };
     if (a.has_default) {
         tags.push("[default: " + a.default_value + "]");
     };
@@ -45,9 +71,9 @@ fun help_meta_tags(a[bor]: Arg): vec[str] = {
     return tags;
 };
 
-fun has_any_short_option(eff[bor]: vec[Arg], node[bor]: CommandNode, show_hidden: bol, cmd_id: int): bol = {
+fun has_any_short_option(eff[bor]: vec[Arg], node[bor]: CommandNode, show_hidden: bol): bol = {
     if (not node.disable_help_flag and not node.disable_help_short) { return true; };
-    if (cmd_id == 0 and .len(node.version_text) > 0 and not node.disable_version_flag) { return true; };
+    if (.len(node.version_text) > 0 and not node.disable_version_flag) { return true; };
     var k_pos: ArgKind = ArgKind::Positional;
     var n: int = .len(eff);
     var[mut] i: int = 0;
@@ -56,6 +82,16 @@ fun has_any_short_option(eff[bor]: vec[Arg], node[bor]: CommandNode, show_hidden
         if ((show_hidden or not a.hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos) and .len(a.short_name) > 0) {
             return true;
         };
+        i = i + 1;
+    };
+    return false;
+};
+
+fun has_visible_children(cmd[bor]: Command, cmd_id: int, show_hidden: bol): bol = {
+    var cids: vec[int] = cmd.nodes[cmd_id].child_ids;
+    var[mut] i: int = 0;
+    while (i < .len(cids)) {
+        if (show_hidden or not cmd.nodes[cids[i]].hidden) { return true; };
         i = i + 1;
     };
     return false;
@@ -71,7 +107,7 @@ fun error_tip_line_plain(err[bor]: ArgError): str = {
     };
 };
 
-// Pure usage line builder for a command node.
+// Pure usage line builder including required options, positionals, and subcommand slot.
 fun[exp] render_usage_plain(cmd[bor]: Command, cmd_id: int): str = {
     if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
     var node: CommandNode = cmd.nodes[cmd_id];
@@ -79,8 +115,9 @@ fun[exp] render_usage_plain(cmd[bor]: Command, cmd_id: int): str = {
     var[mut] line: str = cmd_full_path(cmd, cmd_id);
     var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
     var k_pos: ArgKind = ArgKind::Positional;
+    var k_opt: ArgKind = ArgKind::Option;
     var[mut] has_opts: bol = not node.disable_help_flag;
-    if (cmd_id == 0 and .len(node.version_text) > 0 and not node.disable_version_flag) {
+    if (.len(node.version_text) > 0 and not node.disable_version_flag) {
         has_opts = true;
     };
     var en: int = .len(eff);
@@ -92,6 +129,25 @@ fun[exp] render_usage_plain(cmd[bor]: Command, cmd_id: int): str = {
         i = i + 1;
     };
     if (has_opts) { line = line + " [OPTIONS]"; };
+
+    // Emit required visible options directly in Usage.
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if (not a.hidden and a.required and arg_kind_eq([bor]a.kind, [bor]k_opt)) {
+            var[mut] flag_tok: str = "";
+            if (.len(a.long_name) > 0) {
+                flag_tok = "--" + a.long_name;
+            } else if (.len(a.short_name) > 0) {
+                flag_tok = "-" + a.short_name;
+            };
+            if (.len(flag_tok) > 0) {
+                line = line + " " + flag_tok + " <" + help_value_placeholder([bor]a) + ">";
+            };
+        };
+        i = i + 1;
+    };
+
     i = 0;
     while (i < en) {
         var a: Arg = eff[i];
@@ -106,7 +162,7 @@ fun[exp] render_usage_plain(cmd[bor]: Command, cmd_id: int): str = {
         };
         i = i + 1;
     };
-    if (.len(node.child_ids) > 0) {
+    if (has_visible_children(cmd, cmd_id, false)) {
         if (node.subcommand_required) {
             line = line + " <COMMAND>";
         } else {
@@ -129,16 +185,24 @@ fun plain_arg_right(a[bor]: Arg, long_mode: bol): str = {
     return right;
 };
 
+fun opt_long_display(a[bor]: Arg): str = {
+    var k_flag: ArgKind = ArgKind::Flag;
+    if (a.negatable and arg_kind_eq([bor]a.kind, [bor]k_flag)) {
+        return "--[no-]" + a.long_name;
+    };
+    return "--" + a.long_name;
+};
+
 fun plain_opt_left(a[bor]: Arg, align_shorts: bol): str = {
     var[mut] left: str = "  ";
     if (.len(a.short_name) > 0) {
         left = left + "-" + a.short_name;
         if (.len(a.long_name) > 0) {
-            left = left + ", --" + a.long_name;
+            left = left + ", " + opt_long_display(a);
         };
     } else if (.len(a.long_name) > 0) {
         if (align_shorts) { left = left + "    "; };
-        left = left + "--" + a.long_name;
+        left = left + opt_long_display(a);
     };
     var k_opt: ArgKind = ArgKind::Option;
     if (arg_kind_eq([bor]a.kind, [bor]k_opt)) {
@@ -159,8 +223,8 @@ fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig)
 
     // 1. Header.
     var[mut] has_header: bol = false;
-    if (cmd_id == 0 and .len(node.version_text) > 0) {
-        out = out + node.name + " " + node.version_text + "\n";
+    if (.len(node.version_text) > 0) {
+        out = out + cmd_full_path(cmd, cmd_id) + " " + node.version_text + "\n";
         has_header = true;
     };
     if (cfg.long_mode and .len(node.author_text) > 0) {
@@ -214,7 +278,7 @@ fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig)
     };
 
     // 4. Options (including auto help/version).
-    var align_s: bol = has_any_short_option([bor]eff, [bor]node, cfg.show_hidden, cmd_id);
+    var align_s: bol = has_any_short_option([bor]eff, [bor]node, cfg.show_hidden);
     var[mut] opt_lefts: vec[str] = {};
     var[mut] opt_rights: vec[str] = {};
     var[mut] opt_max: int = 0;
@@ -239,7 +303,7 @@ fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig)
         opt_lefts.push(hl);
         opt_rights.push("Print help");
     };
-    if (cmd_id == 0 and .len(node.version_text) > 0 and not node.disable_version_flag) {
+    if (.len(node.version_text) > 0 and not node.disable_version_flag) {
         var vl: str = "  -V, --version";
         if (libcolr::visible_len(vl) > opt_max) { opt_max = libcolr::visible_len(vl); };
         opt_lefts.push(vl);
@@ -255,9 +319,9 @@ fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig)
         };
     };
 
-    // 5. Commands (including auto help subcommand).
-    var cn: int = .len(node.child_ids);
-    if (cn > 0) {
+    // 5. Commands (skipping hidden unless show_hidden, showing aliases, plus auto help).
+    if (has_visible_children(cmd, cmd_id, cfg.show_hidden)) {
+        var cn: int = .len(node.child_ids);
         var[mut] cmd_lefts: vec[str] = {};
         var[mut] cmd_rights: vec[str] = {};
         var[mut] cmd_max: int = 0;
@@ -265,12 +329,19 @@ fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig)
         i = 0;
         while (i < cn) {
             var cid: int = node.child_ids[i];
-            var cname: str = cmd.nodes[cid].name;
-            if (cname == "help") { has_help_sub = true; };
-            var lstr: str = "  " + cname;
-            if (libcolr::visible_len(lstr) > cmd_max) { cmd_max = libcolr::visible_len(lstr); };
-            cmd_lefts.push(lstr);
-            cmd_rights.push(cmd.nodes[cid].about_text);
+            var child: CommandNode = cmd.nodes[cid];
+            if (child.name == "help") { has_help_sub = true; };
+            if (cfg.show_hidden or not child.hidden) {
+                var lstr: str = "  " + child.name;
+                if (libcolr::visible_len(lstr) > cmd_max) { cmd_max = libcolr::visible_len(lstr); };
+                var[mut] rstr: str = child.about_text;
+                if (.len(child.aliases) > 0) {
+                    var tag: str = "[aliases: " + std::strn::join(child.aliases, ", ") + "]";
+                    if (.len(rstr) > 0) { rstr = rstr + " " + tag; } else { rstr = tag; };
+                };
+                cmd_lefts.push(lstr);
+                cmd_rights.push(rstr);
+            };
             i = i + 1;
         };
         if (not has_help_sub) {
@@ -384,11 +455,11 @@ pro styled_opt_left(a[bor]: Arg, align_shorts: bol, theme[bor]: HelpTheme, pol[b
     if (.len(a.short_name) > 0) {
         left = left + paint_with("-" + a.short_name, theme.literal, pol);
         if (.len(a.long_name) > 0) {
-            left = left + ", " + paint_with("--" + a.long_name, theme.literal, pol);
+            left = left + ", " + paint_with(opt_long_display(a), theme.literal, pol);
         };
     } else if (.len(a.long_name) > 0) {
         if (align_shorts) { left = left + "    "; };
-        left = left + paint_with("--" + a.long_name, theme.literal, pol);
+        left = left + paint_with(opt_long_display(a), theme.literal, pol);
     };
     var k_opt: ArgKind = ArgKind::Option;
     if (arg_kind_eq([bor]a.kind, [bor]k_opt)) {
@@ -406,8 +477,9 @@ pro styled_usage_line(cmd[bor]: Command, cmd_id: int, theme[bor]: HelpTheme, pol
     var[mut] line: str = paint_words(cmd_full_path(cmd, cmd_id), theme.literal, pol);
     var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
     var k_pos: ArgKind = ArgKind::Positional;
+    var k_opt: ArgKind = ArgKind::Option;
     var[mut] has_opts: bol = not node.disable_help_flag;
-    if (cmd_id == 0 and .len(node.version_text) > 0 and not node.disable_version_flag) {
+    if (.len(node.version_text) > 0 and not node.disable_version_flag) {
         has_opts = true;
     };
     var en: int = .len(eff);
@@ -419,6 +491,24 @@ pro styled_usage_line(cmd[bor]: Command, cmd_id: int, theme[bor]: HelpTheme, pol
         i = i + 1;
     };
     if (has_opts) { line = line + " " + paint_with("[OPTIONS]", theme.placeholder, pol); };
+
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if (not a.hidden and a.required and arg_kind_eq([bor]a.kind, [bor]k_opt)) {
+            var[mut] flag_tok: str = "";
+            if (.len(a.long_name) > 0) {
+                flag_tok = "--" + a.long_name;
+            } else if (.len(a.short_name) > 0) {
+                flag_tok = "-" + a.short_name;
+            };
+            if (.len(flag_tok) > 0) {
+                line = line + " " + paint_with(flag_tok, theme.literal, pol) + " " + paint_with("<" + help_value_placeholder([bor]a) + ">", theme.placeholder, pol);
+            };
+        };
+        i = i + 1;
+    };
+
     i = 0;
     while (i < en) {
         var a: Arg = eff[i];
@@ -431,7 +521,7 @@ pro styled_usage_line(cmd[bor]: Command, cmd_id: int, theme[bor]: HelpTheme, pol
         };
         i = i + 1;
     };
-    if (.len(node.child_ids) > 0) {
+    if (has_visible_children(cmd, cmd_id, false)) {
         if (node.subcommand_required) {
             line = line + " " + paint_with("<COMMAND>", theme.placeholder, pol);
         } else {
@@ -453,8 +543,8 @@ pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig
 
     // 1. Header.
     var[mut] has_header: bol = false;
-    if (cmd_id == 0 and .len(node.version_text) > 0) {
-        out = out + paint_with(node.name, cfg.theme.literal, pol) + " " + paint_with(node.version_text, cfg.theme.meta, pol) + "\n";
+    if (.len(node.version_text) > 0) {
+        out = out + paint_words(cmd_full_path(cmd, cmd_id), cfg.theme.literal, pol) + " " + paint_with(node.version_text, cfg.theme.meta, pol) + "\n";
         has_header = true;
     };
     if (cfg.long_mode and .len(node.author_text) > 0) {
@@ -510,7 +600,7 @@ pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig
     };
 
     // 4. Options.
-    var align_s: bol = has_any_short_option([bor]eff, [bor]node, cfg.show_hidden, cmd_id);
+    var align_s: bol = has_any_short_option([bor]eff, [bor]node, cfg.show_hidden);
     var[mut] opt_lefts: vec[str] = {};
     var[mut] opt_rights: vec[str] = {};
     var[mut] opt_max: int = 0;
@@ -539,7 +629,7 @@ pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig
         opt_lefts.push(hl);
         opt_rights.push("Print help");
     };
-    if (cmd_id == 0 and .len(node.version_text) > 0 and not node.disable_version_flag) {
+    if (.len(node.version_text) > 0 and not node.disable_version_flag) {
         var vl: str = "  " + paint_with("-V", cfg.theme.literal, pol) + ", " + paint_with("--version", cfg.theme.literal, pol);
         if (libcolr::visible_len(vl) > opt_max) { opt_max = libcolr::visible_len(vl); };
         opt_lefts.push(vl);
@@ -556,8 +646,8 @@ pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig
     };
 
     // 5. Commands.
-    var cn: int = .len(node.child_ids);
-    if (cn > 0) {
+    if (has_visible_children(cmd, cmd_id, cfg.show_hidden)) {
+        var cn: int = .len(node.child_ids);
         var[mut] cmd_lefts: vec[str] = {};
         var[mut] cmd_rights: vec[str] = {};
         var[mut] cmd_max: int = 0;
@@ -565,12 +655,19 @@ pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig
         i = 0;
         while (i < cn) {
             var cid: int = node.child_ids[i];
-            var cname: str = cmd.nodes[cid].name;
-            if (cname == "help") { has_help_sub = true; };
-            var lstr: str = "  " + paint_with(cname, cfg.theme.literal, pol);
-            if (libcolr::visible_len(lstr) > cmd_max) { cmd_max = libcolr::visible_len(lstr); };
-            cmd_lefts.push(lstr);
-            cmd_rights.push(cmd.nodes[cid].about_text);
+            var child: CommandNode = cmd.nodes[cid];
+            if (child.name == "help") { has_help_sub = true; };
+            if (cfg.show_hidden or not child.hidden) {
+                var lstr: str = "  " + paint_with(child.name, cfg.theme.literal, pol);
+                if (libcolr::visible_len(lstr) > cmd_max) { cmd_max = libcolr::visible_len(lstr); };
+                var[mut] rstr: str = child.about_text;
+                if (.len(child.aliases) > 0) {
+                    var tag: str = paint_words("[aliases: " + std::strn::join(child.aliases, ", ") + "]", cfg.theme.meta, pol);
+                    if (.len(rstr) > 0) { rstr = rstr + " " + tag; } else { rstr = tag; };
+                };
+                cmd_lefts.push(lstr);
+                cmd_rights.push(rstr);
+            };
             i = i + 1;
         };
         if (not has_help_sub) {
@@ -634,10 +731,27 @@ pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig
     return out;
 };
 
-// Styled error renderer powered by libcolr; strip_ansi(output) equals render_error_plain.
-pro[exp] render_error_styled(err[bor]: ArgError, pol[bor]: libcolr::ColorPolicy): str = {
+// Convenience wrapper rendering styled help for a command path node with explicit mode and width.
+pro[exp] render_help_for_path_styled(
+    cmd[bor]: Command,
+    cmd_id: int,
+    long_mode: bol,
+    width: int,
+    pol[bor]: libcolr::ColorPolicy,
+): str = {
+    var[mut] cfg: HelpConfig = help_config_default();
+    cfg.long_mode = long_mode;
+    cfg.width = clamp_help_width(width);
+    return render_help_styled(cmd, cmd_id, [bor]cfg, pol);
+};
+
+// Styled error renderer with custom HelpTheme; strip_ansi(output) equals render_error_plain.
+pro[exp] render_error_styled_with_theme(
+    err[bor]: ArgError,
+    theme[bor]: HelpTheme,
+    pol[bor]: libcolr::ColorPolicy,
+): str = {
     if (not pol.enabled) { return render_error_plain(err); };
-    var theme: HelpTheme = help_theme_default();
     var[mut] out: str = paint_with("error:", theme.error, pol) + " " + err.detail + "\n";
     if (.len(err.suggestion) > 0) {
         var styled_sugg: str = "'" + paint_with(err.suggestion, theme.literal, pol) + "'";
@@ -655,4 +769,10 @@ pro[exp] render_error_styled(err[bor]: ArgError, pol[bor]: libcolr::ColorPolicy)
     };
     out = out + "\nFor more information, try '" + paint_with("--help", theme.literal, pol) + "'.\n";
     return out;
+};
+
+// Styled error renderer using default HelpTheme; strip_ansi(output) equals render_error_plain.
+pro[exp] render_error_styled(err[bor]: ArgError, pol[bor]: libcolr::ColorPolicy): str = {
+    var theme: HelpTheme = help_theme_default();
+    return render_error_styled_with_theme(err, [bor]theme, pol);
 };

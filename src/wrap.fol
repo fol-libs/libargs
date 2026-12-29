@@ -1,4 +1,4 @@
-// ANSI-aware word wrapping and two-column help layout built on libcolr::visible_len.
+// ANSI-aware word wrapping with SGR preservation across line breaks and two-column help layout.
 
 fun[exp] clamp_help_width(w: int): int = {
     if (w <= 0) { return 80; };
@@ -6,6 +6,14 @@ fun[exp] clamp_help_width(w: int): int = {
     if (w > 160) { return 160; };
     return w;
 };
+
+thm[exp] clamp_help_width_bounds(w: int):
+clamp_help_width(w) >= 40 and clamp_help_width(w) <= 160 = prf {
+    unf clamp_help_width;
+    lia;
+};
+
+thm[exp] clamp_help_width_default: clamp_help_width(0) == 80 = prf { evl; };
 
 fun wrap_split_words(line: str): vec[str] = {
     var n: int = .len(line);
@@ -28,7 +36,51 @@ fun wrap_split_words(line: str): vec[str] = {
     return out;
 };
 
-// Wrap text to max_width visible columns, preserving explicit newlines and ANSI escape sequences.
+fun is_sgr_param_byte(b: int): bol = {
+    return (b >= 48 and b <= 59);
+};
+
+// Track open ANSI SGR sequences across a chunk of text.
+fun update_sgr_state(text: str, active_in: str): str = {
+    var n: int = .len(text);
+    var[mut] active: str = active_in;
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: int = std::strn::byte_at(text, i);
+        if (b == 27 and i + 1 < n and std::strn::byte_at(text, i + 1) == 91) {
+            var[mut] j: int = i + 2;
+            var[mut] all_params: bol = true;
+            while (j < n) {
+                var c: int = std::strn::byte_at(text, j);
+                if (c == 109) { break; };
+                if (not is_sgr_param_byte(c)) {
+                    all_params = false;
+                    if (c >= 64 and c <= 126) { break; };
+                };
+                j = j + 1;
+            };
+            if (j < n and std::strn::byte_at(text, j) == 109 and all_params) {
+                var params: str = std::strn::sub(text, i + 2, j - i - 2);
+                var seq: str = std::strn::sub(text, i, j - i + 1);
+                if (.len(params) == 0 or params == "0" or params == "00") {
+                    active = "";
+                } else if (std::strn::starts_with(params, "0;")) {
+                    active = seq;
+                } else {
+                    active = active + seq;
+                };
+                i = j + 1;
+            } else {
+                i = i + 1;
+            };
+        } else {
+            i = i + 1;
+        };
+    };
+    return active;
+};
+
+// Wrap text to max_width visible columns, preserving active ANSI SGR across line breaks.
 fun[exp] wrap_text(text: str, max_width: int): vec[str] = {
     var[mut] limit: int = max_width;
     if (limit < 1) { limit = 1; };
@@ -43,6 +95,7 @@ fun[exp] wrap_text(text: str, max_width: int): vec[str] = {
         if (wn == 0) {
             out.push("");
         } else {
+            var[mut] active_sgr: str = "";
             var[mut] cur: str = words[0];
             var[mut] cur_vis: int = libcolr::visible_len(cur);
             var[mut] wi: int = 1;
@@ -53,13 +106,24 @@ fun[exp] wrap_text(text: str, max_width: int): vec[str] = {
                     cur = cur + " " + w;
                     cur_vis = cur_vis + 1 + w_vis;
                 } else {
-                    out.push(cur);
+                    var[mut] emitted: str = active_sgr + cur;
+                    var next_sgr: str = update_sgr_state(cur, active_sgr);
+                    if (.len(next_sgr) > 0) {
+                        emitted = emitted + "\e[0m";
+                    };
+                    out.push(emitted);
+                    active_sgr = next_sgr;
                     cur = w;
                     cur_vis = w_vis;
                 };
                 wi = wi + 1;
             };
-            out.push(cur);
+            var[mut] last_line: str = active_sgr + cur;
+            var end_sgr: str = update_sgr_state(cur, active_sgr);
+            if (.len(end_sgr) > 0) {
+                last_line = last_line + "\e[0m";
+            };
+            out.push(last_line);
         };
         pi = pi + 1;
     };
