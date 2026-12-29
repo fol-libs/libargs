@@ -1,0 +1,168 @@
+// Unit tests for basic parsing: flags, counts, typed options, defaults, env precedence, version.
+
+fun outcome_is_ok(o[bor]: libargs::ParseOutcome): bol = {
+    when (o) {
+        is(libargs::ParseOutcome::Ok(_m)) { return true; }
+        * { return false; }
+    };
+};
+
+fun outcome_err_kind_is(o[bor]: libargs::ParseOutcome, expected: libargs::ArgErrorKind): bol = {
+    when (o) {
+        is(libargs::ParseOutcome::Err(e)) { return libargs::error_kind_eq([bor]e.kind, [bor]expected); }
+        * { return false; }
+    };
+};
+
+fun outcome_err_suggestion(o[bor]: libargs::ParseOutcome): str = {
+    when (o) {
+        is(libargs::ParseOutcome::Err(e)) { return e.suggestion; }
+        * { return ""; }
+    };
+};
+
+fun outcome_help_text(o[bor]: libargs::ParseOutcome): str = {
+    when (o) {
+        is(libargs::ParseOutcome::Help(t)) { return t; }
+        * { return ""; }
+    };
+};
+
+fun outcome_version_text(o[bor]: libargs::ParseOutcome): str = {
+    when (o) {
+        is(libargs::ParseOutcome::Version(t)) { return t; }
+        * { return ""; }
+    };
+};
+
+fun opt_str_eq(v: opt[str], expected: str): bol = {
+    when (v) {
+        on (s) { return s == expected; }
+        * { return false; }
+    };
+};
+
+fun opt_str_none(v: opt[str]): bol = {
+    when (v) {
+        on (_s) { return false; }
+        * { return true; }
+    };
+};
+
+fun build_basic_cmd(): libargs::Command = {
+    return libargs::cmd_new("demo")
+    .with_version("1.2.3")
+    .about("Basic parser test command")
+    .arg(libargs::flag("verbose").short("v").count(true))
+    .arg(libargs::flag("quiet").short("q").env("DEMO_QUIET"))
+    .arg(libargs::option("name").default_val("world").env("DEMO_NAME"))
+    .arg(libargs::option("count").short("n").value_type(libargs::ValueType::Int).default_val("10").env("DEMO_COUNT"))
+    .arg(libargs::option("ratio").value_type(libargs::ValueType::Flt).default_val("0.5"))
+    .arg(libargs::option("enabled").value_type(libargs::ValueType::Bool))
+    .arg(libargs::option("config").short("c").value_type(libargs::ValueType::Path).env("DEMO_CONFIG"))
+    .arg(libargs::positional("input"));
+};
+
+pro[] run_parse_basic_tests(): int = {
+    var[mut] bad: int = 0;
+    var cmd: libargs::Command = build_basic_cmd();
+    var empty_env: vec[libargs::EnvPair] = {};
+
+    // Flags, counts, typed values, positionals.
+    var argv1: vec[str] = { "-v", "-v", "--name", "alice", "-n", "42", "--ratio", "1.25", "--enabled", "yes", "-c", "/etc/a.toml", "file.txt" };
+    var out1: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]argv1, [bor]empty_env);
+    var[mut] ok1: bol = false;
+    when (out1) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var s_cli: libargs::ValueSource = libargs::ValueSource::Cli;
+            var s_miss: libargs::ValueSource = libargs::ValueSource::Missing;
+            var vs_name: libargs::ValueSource = m.value_source("name");
+            var vs_quiet: libargs::ValueSource = m.value_source("quiet");
+            ok1 = m.is_present("verbose") and m.count("verbose") == 2 and m.get_bool("verbose")
+            and not m.is_present("quiet") and not m.get_bool("quiet")
+            and opt_str_eq(m.get_str("name"), "alice")
+            and m.get_int_or("count", 0) == 42
+            and opt_flt_is_some(m.get_flt("ratio"), 1.25)
+            and m.get_bool("enabled")
+            and opt_str_eq(m.get_str("config"), "/etc/a.toml")
+            and opt_str_eq(m.get_str("input"), "file.txt")
+            and libargs::value_source_eq([bor]vs_name, [bor]s_cli)
+            and libargs::value_source_eq([bor]vs_quiet, [bor]s_miss);
+        }
+        * { }
+    };
+    bad = bad + expect_true("basic flags, counts, typed options, and positional parse cleanly", ok1);
+
+    // Default vs Env vs CLI precedence.
+    var env2: vec[libargs::EnvPair] = {
+        { key = "DEMO_NAME", val = "from-env" },
+        { key = "DEMO_COUNT", val = "77" },
+        { key = "DEMO_QUIET", val = "1" },
+    };
+    var argv2: vec[str] = { "--name", "from-cli" };
+    var out2: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]argv2, [bor]env2);
+    var[mut] ok2: bol = false;
+    when (out2) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var s_cli: libargs::ValueSource = libargs::ValueSource::Cli;
+            var s_env: libargs::ValueSource = libargs::ValueSource::Env;
+            var s_def: libargs::ValueSource = libargs::ValueSource::Default;
+            var vs_n: libargs::ValueSource = m.value_source("name");
+            var vs_c: libargs::ValueSource = m.value_source("count");
+            var vs_r: libargs::ValueSource = m.value_source("ratio");
+            var vs_q: libargs::ValueSource = m.value_source("quiet");
+            ok2 = m.get_str_or("name", "") == "from-cli" and libargs::value_source_eq([bor]vs_n, [bor]s_cli)
+            and m.get_int_or("count", 0) == 77 and libargs::value_source_eq([bor]vs_c, [bor]s_env)
+            and opt_flt_is_some(m.get_flt("ratio"), 0.5) and libargs::value_source_eq([bor]vs_r, [bor]s_def)
+            and m.get_bool("quiet") and libargs::value_source_eq([bor]vs_q, [bor]s_env);
+        }
+        * { }
+    };
+    bad = bad + expect_true("precedence CLI > Env > Default with exact ValueSource", ok2);
+
+    // Env boolean falsy values ("0", "false", "").
+    var env_f1: vec[libargs::EnvPair] = { { key = "DEMO_QUIET", val = "0" } };
+    var env_f2: vec[libargs::EnvPair] = { { key = "DEMO_QUIET", val = "" } };
+    var empty_argv: vec[str] = {};
+    var out_f1: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]empty_argv, [bor]env_f1);
+    var out_f2: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]empty_argv, [bor]env_f2);
+    var[mut] ok_falsy: bol = false;
+    when (out_f1) {
+        is(libargs::ParseOutcome::Ok(m1)) {
+            when (out_f2) {
+                is(libargs::ParseOutcome::Ok(m2)) {
+                    ok_falsy = (not m1.get_bool("quiet")) and (not m2.get_bool("quiet"));
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("env boolean falsy values ('0' and '') resolve to false", ok_falsy);
+
+    // Strict type rejections.
+    var bad_int: vec[str] = { "--count", "12abc" };
+    var bad_flt: vec[str] = { "--ratio", "NaN" };
+    var bad_bol: vec[str] = { "--enabled", "maybe" };
+    var bad_env: vec[libargs::EnvPair] = { { key = "DEMO_QUIET", val = "nope" } };
+    bad = bad + expect_true("strict value parsing rejects invalid int, NaN float, bad bool, bad env bool",
+        outcome_err_kind_is([bor]libargs::parse_argv([bor]cmd, [bor]bad_int, [bor]empty_env), libargs::ArgErrorKind::InvalidValue)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cmd, [bor]bad_flt, [bor]empty_env), libargs::ArgErrorKind::InvalidValue)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cmd, [bor]bad_bol, [bor]empty_env), libargs::ArgErrorKind::InvalidValue)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cmd, [bor]empty_argv, [bor]bad_env), libargs::ArgErrorKind::InvalidValue));
+
+    // Built-in --version / -V and subcommand_required.
+    var v_long: vec[str] = { "--version" };
+    var v_short: vec[str] = { "-V" };
+    bad = bad + expect_true("--version and -V return ParseOutcome::Version",
+        outcome_version_text([bor]libargs::parse_argv([bor]cmd, [bor]v_long, [bor]empty_env)) == "demo 1.2.3"
+        and outcome_version_text([bor]libargs::parse_argv([bor]cmd, [bor]v_short, [bor]empty_env)) == "demo 1.2.3");
+
+    var req_sub: libargs::Command = libargs::cmd_new("cli").subcommand_required(true).subcommand(libargs::cmd_new("run"));
+    var opt_sub: libargs::Command = libargs::cmd_new("cli").subcommand_required(false).subcommand(libargs::cmd_new("run"));
+    bad = bad + expect_true("bare invocation respects subcommand_required true vs false",
+        outcome_err_kind_is([bor]libargs::parse_argv([bor]req_sub, [bor]empty_argv, [bor]empty_env), libargs::ArgErrorKind::MissingSubcommand)
+        and outcome_is_ok([bor]libargs::parse_argv([bor]opt_sub, [bor]empty_argv, [bor]empty_env)));
+
+    return bad;
+};

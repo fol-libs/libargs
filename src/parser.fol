@@ -1,0 +1,1056 @@
+// Pure POSIX/GNU argv parser with subcommand dispatch, globals, env/defaults, and constraints.
+
+fun make_arg_error(
+    kind: ArgErrorKind,
+    cmd[bor]: Command,
+    cmd_id: int,
+    subject: str,
+    detail: str,
+    suggestion: str,
+): ArgError = {
+    return {
+        kind = kind,
+        command_id = cmd_id,
+        command_path = cmd_full_path(cmd, cmd_id),
+        subject = subject,
+        detail = detail,
+        suggestion = suggestion,
+        usage_line = parser_usage_line(cmd, cmd_id),
+    };
+};
+
+fun opt_str_or_empty(v: opt[str]): str = {
+    when (v) {
+        on (s) { return s; }
+        * { return ""; }
+    };
+};
+
+fun parser_usage_line(cmd[bor]: Command, cmd_id: int): str = {
+    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
+    var node: CommandNode = cmd.nodes[cmd_id];
+    if (.len(node.usage_override) > 0) { return node.usage_override; };
+    var[mut] line: str = cmd_full_path(cmd, cmd_id);
+    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] has_opts: bol = not node.disable_help_flag;
+    var en: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < en) {
+        if (not eff[i].hidden and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
+            has_opts = true;
+        };
+        i = i + 1;
+    };
+    if (has_opts) { line = line + " [OPTIONS]"; };
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            var[mut] vname: str = a.value_name;
+            if (.len(vname) == 0) { vname = ascii_upper(a.id); };
+            if (a.required) {
+                line = line + " <" + vname + ">";
+            } else {
+                line = line + " [" + vname + "]";
+            };
+            if (a.multiple or a.max_args == 0 - 1) { line = line + "..."; };
+        };
+        i = i + 1;
+    };
+    if (.len(node.child_ids) > 0) {
+        if (node.subcommand_required) {
+            line = line + " <COMMAND>";
+        } else {
+            line = line + " [COMMAND]";
+        };
+    };
+    return line;
+};
+
+fun parser_basic_help(cmd[bor]: Command, cmd_id: int, long_mode: bol): str = {
+    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
+    var node: CommandNode = cmd.nodes[cmd_id];
+    var[mut] out: str = "";
+    var[mut] about: str = node.about_text;
+    if (long_mode and .len(node.long_about_text) > 0) { about = node.long_about_text; };
+    if (.len(about) > 0) { out = out + about + "\n\n"; };
+    out = out + "Usage: " + parser_usage_line(cmd, cmd_id) + "\n";
+    var cn: int = .len(node.child_ids);
+    if (cn > 0) {
+        out = out + "\nCommands:\n";
+        var[mut] ci: int = 0;
+        while (ci < cn) {
+            var cid: int = node.child_ids[ci];
+            out = out + "  " + cmd.nodes[cid].name;
+            if (.len(cmd.nodes[cid].about_text) > 0) {
+                out = out + "  " + cmd.nodes[cid].about_text;
+            };
+            out = out + "\n";
+            ci = ci + 1;
+        };
+    };
+    return out;
+};
+
+fun empty_parsed_arg(id: str): ParsedArg = {
+    return {
+        id = id,
+        present = false,
+        occurrences = 0,
+        bool_val = false,
+        values = {},
+        group_sizes = {},
+        source = ValueSource::Missing,
+    };
+};
+
+fun init_match_frame(cmd[bor]: Command, cmd_id: int): MatchFrame = {
+    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
+    var n: int = .len(eff);
+    var[mut] pargs: vec[ParsedArg] = {};
+    var[mut] i: int = 0;
+    while (i < n) {
+        pargs.push(empty_parsed_arg(eff[i].id));
+        i = i + 1;
+    };
+    return {
+        cmd_id = cmd_id,
+        name = cmd.nodes[cmd_id].name,
+        args = pargs,
+        raw_trailing = {},
+        external_name = "",
+        external_args = {},
+    };
+};
+
+fun frame_find_arg(frame[bor]: MatchFrame, id: str): int = {
+    var n: int = .len(frame.args);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (frame.args[i].id == id) { return i; };
+        i = i + 1;
+    };
+    return 0 - 1;
+};
+
+fun arg_label(a[bor]: Arg): str = {
+    var k_pos: ArgKind = ArgKind::Positional;
+    if (arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+        if (.len(a.value_name) > 0) { return "<" + a.value_name + ">"; };
+        return "<" + ascii_upper(a.id) + ">";
+    };
+    if (.len(a.long_name) > 0) { return "--" + a.long_name; };
+    if (.len(a.short_name) > 0) { return "-" + a.short_name; };
+    return a.id;
+};
+
+fun find_long_arg(eff[bor]: vec[Arg], name: str): int = {
+    var k_pos: ArgKind = ArgKind::Positional;
+    var n: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var a: Arg = eff[i];
+        if (not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            if (a.long_name == name) { return i; };
+            var aln: int = .len(a.aliases);
+            var[mut] k: int = 0;
+            while (k < aln) {
+                if (.len(a.aliases[k]) > 1 and a.aliases[k] == name) { return i; };
+                k = k + 1;
+            };
+        };
+        i = i + 1;
+    };
+    return 0 - 1;
+};
+
+fun find_negatable_flag(eff[bor]: vec[Arg], pos_name: str): int = {
+    var k_flag: ArgKind = ArgKind::Flag;
+    var n: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var a: Arg = eff[i];
+        if (arg_kind_eq([bor]a.kind, [bor]k_flag) and a.negatable and a.long_name == pos_name) {
+            return i;
+        };
+        i = i + 1;
+    };
+    return 0 - 1;
+};
+
+fun find_short_arg(eff[bor]: vec[Arg], ch: str): int = {
+    var k_pos: ArgKind = ArgKind::Positional;
+    var n: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var a: Arg = eff[i];
+        if (not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            if (a.short_name == ch) { return i; };
+            var aln: int = .len(a.aliases);
+            var[mut] k: int = 0;
+            while (k < aln) {
+                if (.len(a.aliases[k]) == 1 and a.aliases[k] == ch) { return i; };
+                k = k + 1;
+            };
+        };
+        i = i + 1;
+    };
+    return 0 - 1;
+};
+
+fun positional_indices(eff[bor]: vec[Arg]): vec[int] = {
+    var k_pos: ArgKind = ArgKind::Positional;
+    var n: int = .len(eff);
+    var[mut] out: vec[int] = {};
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) { out.push(i); };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun can_consume_value(a[bor]: Arg, node[bor]: CommandNode, tok: str): bol = {
+    if (tok == "-") { return true; };
+    if (tok == "--") { return false; };
+    if (not std::strn::starts_with(tok, "-")) { return true; };
+    if (a.allow_hyphen_values or node.allow_hyphen_values) { return true; };
+    var vt_int: ValueType = ValueType::Int;
+    var vt_flt: ValueType = ValueType::Flt;
+    if ((value_type_eq([bor]a.value_type, [bor]vt_int) or value_type_eq([bor]a.value_type, [bor]vt_flt)) and looks_like_number(tok)) {
+        return true;
+    };
+    return false;
+};
+
+fun expand_delimited(tokens[bor]: vec[str], delim: str): vec[str] = {
+    if (.len(delim) == 0) { return tokens; };
+    var[mut] out: vec[str] = {};
+    var n: int = .len(tokens);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var parts: vec[str] = std::strn::split(tokens[i], delim);
+        var pn: int = .len(parts);
+        var[mut] k: int = 0;
+        while (k < pn) {
+            out.push(parts[k]);
+            k = k + 1;
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+// Validate a single typed token against ValueType, numeric ranges, and possible_values.
+fun validate_single_value(cmd[bor]: Command, cmd_id: int, a[bor]: Arg, val: str): opt[ArgError] = {
+    var lbl: str = arg_label(a);
+    when (a.value_type) {
+        is(ValueType::Int) {
+            when (parse_int_strict(val)) {
+                on (iv) {
+                    if (not check_int_range(a, iv)) {
+                        var msg: str = "value '" + val + "' for '" + lbl + "' is out of range [" + std::fmt::int_to_str(a.int_min) + ".." + std::fmt::int_to_str(a.int_max) + "]";
+                        return make_arg_error(ArgErrorKind::InvalidRange, cmd, cmd_id, lbl, msg, "");
+                    };
+                }
+                * {
+                    return make_arg_error(ArgErrorKind::InvalidValue, cmd, cmd_id, lbl, "invalid integer value '" + val + "' for '" + lbl + "'", "");
+                }
+            };
+        }
+        is(ValueType::Flt) {
+            when (parse_flt_strict(val)) {
+                on (fv) {
+                    if (not check_flt_range(a, fv)) {
+                        var msg: str = "value '" + val + "' for '" + lbl + "' is out of range [" + std::fmt::float_to_str(a.flt_min, 4) + ".." + std::fmt::float_to_str(a.flt_max, 4) + "]";
+                        return make_arg_error(ArgErrorKind::InvalidRange, cmd, cmd_id, lbl, msg, "");
+                    };
+                }
+                * {
+                    return make_arg_error(ArgErrorKind::InvalidValue, cmd, cmd_id, lbl, "invalid float value '" + val + "' for '" + lbl + "'", "");
+                }
+            };
+        }
+        is(ValueType::Bool) {
+            when (parse_bool_strict(val)) {
+                on (_bv) { }
+                * {
+                    return make_arg_error(ArgErrorKind::InvalidValue, cmd, cmd_id, lbl, "invalid boolean value '" + val + "' for '" + lbl + "'", "");
+                }
+            };
+        }
+        is(ValueType::Str) { }
+        is(ValueType::Path) { }
+    };
+    if (not check_possible_value(a, val)) {
+        var tip: str = opt_str_or_empty(suggest_value(a, val));
+        return make_arg_error(ArgErrorKind::InvalidChoice, cmd, cmd_id, lbl, "invalid value '" + val + "' for '" + lbl + "'", tip);
+    };
+    return nil;
+};
+
+typ RecordRes: ent = {
+    con Ok: ParsedArg;
+    con Err: ArgError;
+};
+
+typ FramesRes: ent = {
+    con Ok: vec[MatchFrame];
+    con Err: ArgError;
+};
+
+// Validate, expand, and record raw tokens into a ParsedArg slot.
+fun record_values(
+    cmd[bor]: Command,
+    cmd_id: int,
+    a[bor]: Arg,
+    pa_in: ParsedArg,
+    raw_tokens[bor]: vec[str],
+    src: ValueSource,
+): RecordRes = {
+    var[mut] pa: ParsedArg = pa_in;
+    var expanded: vec[str] = expand_delimited(raw_tokens, a.value_delimiter);
+    var en: int = .len(expanded);
+    var k_pos: ArgKind = ArgKind::Positional;
+    var is_pos: bol = arg_kind_eq([bor]a.kind, [bor]k_pos);
+    if (not is_pos and not a.multiple and a.max_args >= 0 and en > a.max_args) {
+        var lbl: str = arg_label(a);
+        return RecordRes::Err(make_arg_error(ArgErrorKind::TooManyValues, cmd, cmd_id, lbl, "too many values for '" + lbl + "'", ""));
+    };
+    var[mut] i: int = 0;
+    while (i < en) {
+        var verr: opt[ArgError] = validate_single_value(cmd, cmd_id, a, expanded[i]);
+        when (verr) {
+            on (err) { return RecordRes::Err(err); }
+            * { }
+        };
+        i = i + 1;
+    };
+    if (a.multiple or is_pos) {
+        i = 0;
+        while (i < en) {
+            pa.values.push(expanded[i]);
+            i = i + 1;
+        };
+        pa.group_sizes.push(en);
+    } else {
+        pa.values = expanded;
+        pa.group_sizes = { en };
+    };
+    pa.present = true;
+    pa.occurrences = pa.occurrences + 1;
+    pa.source = src;
+    var vt_bool: ValueType = ValueType::Bool;
+    if (value_type_eq([bor]a.value_type, [bor]vt_bool) and en > 0) {
+        when (parse_bool_strict(expanded[en - 1])) {
+            on (bv) { pa.bool_val = bv; }
+            * { }
+        };
+    };
+    return RecordRes::Ok(pa);
+};
+
+fun lookup_env(env[bor]: vec[EnvPair], key: str): opt[str] = {
+    var n: int = .len(env);
+    var[mut] i: int = n - 1;
+    while (i >= 0) {
+        if (env[i].key == key) { return env[i].val; };
+        i = i - 1;
+    };
+    return nil;
+};
+
+fun is_explicit_source(src[bor]: ValueSource): bol = {
+    var s_cli: ValueSource = ValueSource::Cli;
+    var s_env: ValueSource = ValueSource::Env;
+    return value_source_eq(src, [bor]s_cli) or value_source_eq(src, [bor]s_env);
+};
+
+fun is_active_explicit(pa[bor]: ParsedArg): bol = {
+    return pa.present and is_explicit_source([bor]pa.source);
+};
+
+fun arg_is_global(args[bor]: vec[Arg], id: str): bol = {
+    var n: int = .len(args);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (args[i].id == id) { return args[i].global; };
+        i = i + 1;
+    };
+    return false;
+};
+
+fun next_pos_allows_hyphen(eff[bor]: vec[Arg], pos_idxs[bor]: vec[int], pos_cursor: int): bol = {
+    if (pos_cursor < 0 or pos_cursor >= .len(pos_idxs)) { return false; };
+    return eff[pos_idxs[pos_cursor]].allow_hyphen_values;
+};
+
+// Propagate global CLI values top-down and mirror resolved global values bottom-up.
+fun propagate_globals(cmd[bor]: Command, frames_in: vec[MatchFrame]): vec[MatchFrame] = {
+    var[mut] frames: vec[MatchFrame] = frames_in;
+    var fn_cnt: int = .len(frames);
+    if (fn_cnt <= 1) { return frames; };
+    var s_cli: ValueSource = ValueSource::Cli;
+    var k_cnt: ArgKind = ArgKind::Count;
+
+    var[mut] f: int = 0;
+    while (f + 1 < fn_cnt) {
+        var peff: vec[Arg] = cmd_effective_args(cmd, frames[f].cmd_id);
+        var ceff: vec[Arg] = cmd_effective_args(cmd, frames[f + 1].cmd_id);
+        var pn: int = .len(peff);
+        var[mut] ai: int = 0;
+        while (ai < pn) {
+            var a: Arg = peff[ai];
+            if (a.global and arg_is_global([bor]ceff, a.id)) {
+                var pidx: int = frame_find_arg([bor]frames[f], a.id);
+                var cidx: int = frame_find_arg([bor]frames[f + 1], a.id);
+                if (pidx >= 0 and cidx >= 0 and value_source_eq([bor]frames[f].args[pidx].source, [bor]s_cli)) {
+                    var p_pa: ParsedArg = frames[f].args[pidx];
+                    var c_pa: ParsedArg = frames[f + 1].args[cidx];
+                    if (not value_source_eq([bor]c_pa.source, [bor]s_cli)) {
+                        frames[f + 1].args[cidx] = p_pa;
+                    } else if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
+                        frames[f + 1].args[cidx].occurrences = p_pa.occurrences + c_pa.occurrences;
+                        frames[f + 1].args[cidx].bool_val = frames[f + 1].args[cidx].occurrences > 0;
+                    } else if (a.multiple) {
+                        var[mut] merged_v: vec[str] = p_pa.values;
+                        var[mut] vi: int = 0;
+                        while (vi < .len(c_pa.values)) {
+                            merged_v.push(c_pa.values[vi]);
+                            vi = vi + 1;
+                        };
+                        var[mut] merged_g: vec[int] = p_pa.group_sizes;
+                        var[mut] gi: int = 0;
+                        while (gi < .len(c_pa.group_sizes)) {
+                            merged_g.push(c_pa.group_sizes[gi]);
+                            gi = gi + 1;
+                        };
+                        frames[f + 1].args[cidx].values = merged_v;
+                        frames[f + 1].args[cidx].group_sizes = merged_g;
+                        frames[f + 1].args[cidx].occurrences = p_pa.occurrences + c_pa.occurrences;
+                    };
+                };
+            };
+            ai = ai + 1;
+        };
+        f = f + 1;
+    };
+
+    f = fn_cnt - 1;
+    while (f > 0) {
+        var ceff: vec[Arg] = cmd_effective_args(cmd, frames[f].cmd_id);
+        var peff: vec[Arg] = cmd_effective_args(cmd, frames[f - 1].cmd_id);
+        var cn: int = .len(ceff);
+        var[mut] ai: int = 0;
+        while (ai < cn) {
+            var a: Arg = ceff[ai];
+            if (a.global and arg_is_global([bor]peff, a.id)) {
+                var cidx: int = frame_find_arg([bor]frames[f], a.id);
+                var pidx: int = frame_find_arg([bor]frames[f - 1], a.id);
+                if (cidx >= 0 and pidx >= 0 and value_source_eq([bor]frames[f].args[cidx].source, [bor]s_cli)) {
+                    frames[f - 1].args[pidx] = frames[f].args[cidx];
+                };
+            };
+            ai = ai + 1;
+        };
+        f = f - 1;
+    };
+    return frames;
+};
+
+// Apply Env > Default fallbacks across all matched frames.
+fun apply_env_and_defaults(cmd[bor]: Command, frames_in: vec[MatchFrame], env[bor]: vec[EnvPair]): FramesRes = {
+    var[mut] frames: vec[MatchFrame] = frames_in;
+    var s_cli: ValueSource = ValueSource::Cli;
+    var s_miss: ValueSource = ValueSource::Missing;
+    var k_flag: ArgKind = ArgKind::Flag;
+    var k_cnt: ArgKind = ArgKind::Count;
+    var fn_cnt: int = .len(frames);
+    var[mut] f: int = 0;
+    while (f < fn_cnt) {
+        var cid: int = frames[f].cmd_id;
+        var eff: vec[Arg] = cmd_effective_args(cmd, cid);
+        var en: int = .len(eff);
+        var[mut] ai: int = 0;
+        while (ai < en) {
+            var a: Arg = eff[ai];
+            var fidx: int = frame_find_arg([bor]frames[f], a.id);
+            if (fidx >= 0 and not value_source_eq([bor]frames[f].args[fidx].source, [bor]s_cli)) {
+                var[mut] filled_env: bol = false;
+                if (.len(a.env_var) > 0) {
+                    when (lookup_env(env, a.env_var)) {
+                        on (ev) {
+                            if (arg_kind_eq([bor]a.kind, [bor]k_flag)) {
+                                when (parse_env_bool(ev)) {
+                                    on (bv) {
+                                        frames[f].args[fidx].bool_val = bv;
+                                        frames[f].args[fidx].present = bv;
+                                        if (bv) {
+                                            frames[f].args[fidx].occurrences = 1;
+                                        } else {
+                                            frames[f].args[fidx].occurrences = 0;
+                                        };
+                                        frames[f].args[fidx].source = ValueSource::Env;
+                                        filled_env = true;
+                                    }
+                                    * {
+                                        var lbl: str = arg_label([bor]a);
+                                        return FramesRes::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, cid, lbl, "invalid boolean in env '" + a.env_var + "'='" + ev + "'", ""));
+                                    }
+                                };
+                            } else if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
+                                if (.len(ev) > 0) {
+                                    when (parse_int_strict(ev)) {
+                                        on (iv) {
+                                            if (iv < 0) {
+                                                var lbl: str = arg_label([bor]a);
+                                                return FramesRes::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, cid, lbl, "negative count in env '" + a.env_var + "'", ""));
+                                            };
+                                            frames[f].args[fidx].occurrences = iv;
+                                            frames[f].args[fidx].bool_val = iv > 0;
+                                            frames[f].args[fidx].present = true;
+                                            frames[f].args[fidx].source = ValueSource::Env;
+                                            filled_env = true;
+                                        }
+                                        * {
+                                            var lbl: str = arg_label([bor]a);
+                                            return FramesRes::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, cid, lbl, "invalid count in env '" + a.env_var + "'='" + ev + "'", ""));
+                                        }
+                                    };
+                                };
+                            } else if (.len(ev) > 0) {
+                                var toks: vec[str] = { ev };
+                                var rres: RecordRes = record_values(cmd, cid, [bor]a, frames[f].args[fidx], [bor]toks, ValueSource::Env);
+                                when (rres) {
+                                    is(RecordRes::Ok(upd)) {
+                                        frames[f].args[fidx] = upd;
+                                        filled_env = true;
+                                    }
+                                    is(RecordRes::Err(err)) { return FramesRes::Err(err); }
+                                };
+                            };
+                        }
+                        * { }
+                    };
+                };
+
+                if (not filled_env and value_source_eq([bor]frames[f].args[fidx].source, [bor]s_miss) and a.has_default) {
+                    if (arg_kind_eq([bor]a.kind, [bor]k_flag)) {
+                        var[mut] bv: bol = false;
+                        when (parse_bool_strict(a.default_value)) {
+                            on (v) { bv = v; }
+                            * { }
+                        };
+                        frames[f].args[fidx].bool_val = bv;
+                        frames[f].args[fidx].present = true;
+                        frames[f].args[fidx].source = ValueSource::Default;
+                    } else if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
+                        var[mut] iv: int = 0;
+                        when (parse_int_strict(a.default_value)) {
+                            on (v) { iv = v; }
+                            * { }
+                        };
+                        frames[f].args[fidx].occurrences = iv;
+                        frames[f].args[fidx].bool_val = iv > 0;
+                        frames[f].args[fidx].present = true;
+                        frames[f].args[fidx].source = ValueSource::Default;
+                    } else {
+                        var toks: vec[str] = { a.default_value };
+                        var rres: RecordRes = record_values(cmd, cid, [bor]a, frames[f].args[fidx], [bor]toks, ValueSource::Default);
+                        when (rres) {
+                            is(RecordRes::Ok(upd)) { frames[f].args[fidx] = upd; }
+                            is(RecordRes::Err(err)) { return FramesRes::Err(err); }
+                        };
+                    };
+                };
+            };
+            ai = ai + 1;
+        };
+        f = f + 1;
+    };
+    return FramesRes::Ok(frames);
+};
+
+// Post-parse constraint validation: subcommand_required, conflicts_with, requires, ArgGroup, required.
+fun validate_constraints(cmd[bor]: Command, frames[bor]: vec[MatchFrame]): opt[ArgError] = {
+    var fn_cnt: int = .len(frames);
+    if (fn_cnt == 0) { return nil; };
+    var leaf_idx: int = fn_cnt - 1;
+    var leaf_cid: int = frames[leaf_idx].cmd_id;
+    var leaf_node: CommandNode = cmd.nodes[leaf_cid];
+    if (leaf_node.subcommand_required and .len(frames[leaf_idx].external_name) == 0) {
+        return make_arg_error(ArgErrorKind::MissingSubcommand, cmd, leaf_cid, "", "'" + cmd_full_path(cmd, leaf_cid) + "' requires a subcommand", "");
+    };
+
+    var s_miss: ValueSource = ValueSource::Missing;
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] f: int = leaf_idx;
+    while (f >= 0) {
+        var cid: int = frames[f].cmd_id;
+        var node: CommandNode = cmd.nodes[cid];
+        var eff: vec[Arg] = cmd_effective_args(cmd, cid);
+        var en: int = .len(eff);
+
+        // 1. conflicts_with (triggered only when both args are active Cli or Env).
+        var[mut] ai: int = 0;
+        while (ai < en) {
+            var a: Arg = eff[ai];
+            var aidx: int = frame_find_arg([bor]frames[f], a.id);
+            if (aidx >= 0 and is_active_explicit([bor]frames[f].args[aidx])) {
+                var cfn: int = .len(a.conflicts_with);
+                var[mut] cfi: int = 0;
+                while (cfi < cfn) {
+                    var tid: str = a.conflicts_with[cfi];
+                    var tidx: int = frame_find_arg([bor]frames[f], tid);
+                    if (tidx >= 0 and is_active_explicit([bor]frames[f].args[tidx])) {
+                        var lbl_a: str = arg_label([bor]a);
+                        var msg: str = "the argument '" + lbl_a + "' cannot be used with '" + tid + "'";
+                        return make_arg_error(ArgErrorKind::Conflict, cmd, cid, lbl_a, msg, "");
+                    };
+                    cfi = cfi + 1;
+                };
+            };
+            ai = ai + 1;
+        };
+
+        // 2. requires (active explicit arg requires target to be present from any source).
+        ai = 0;
+        while (ai < en) {
+            var a: Arg = eff[ai];
+            var aidx: int = frame_find_arg([bor]frames[f], a.id);
+            if (aidx >= 0 and is_active_explicit([bor]frames[f].args[aidx])) {
+                var rqn: int = .len(a.requires);
+                var[mut] rqi: int = 0;
+                while (rqi < rqn) {
+                    var tid: str = a.requires[rqi];
+                    var tidx: int = frame_find_arg([bor]frames[f], tid);
+                    if (tidx < 0 or not frames[f].args[tidx].present) {
+                        var lbl_a: str = arg_label([bor]a);
+                        var msg: str = "the argument '" + lbl_a + "' requires '" + tid + "'";
+                        return make_arg_error(ArgErrorKind::MissingDependency, cmd, cid, lbl_a, msg, "");
+                    };
+                    rqi = rqi + 1;
+                };
+            };
+            ai = ai + 1;
+        };
+
+        // 3. ArgGroup mutual exclusion and required-group checks.
+        var gn: int = .len(node.groups);
+        var[mut] gi: int = 0;
+        while (gi < gn) {
+            var g: ArgGroup = node.groups[gi];
+            var[mut] explicit_cnt: int = 0;
+            var[mut] present_cnt: int = 0;
+            var[mut] first_exp: str = "";
+            var[mut] second_exp: str = "";
+            var mn: int = .len(g.arg_ids);
+            var[mut] mi: int = 0;
+            while (mi < mn) {
+                var mid: str = g.arg_ids[mi];
+                var midx: int = frame_find_arg([bor]frames[f], mid);
+                if (midx >= 0) {
+                    if (frames[f].args[midx].present) { present_cnt = present_cnt + 1; };
+                    if (is_active_explicit([bor]frames[f].args[midx])) {
+                        explicit_cnt = explicit_cnt + 1;
+                        if (explicit_cnt == 1) { first_exp = mid; }
+                        else if (explicit_cnt == 2) { second_exp = mid; };
+                    };
+                };
+                mi = mi + 1;
+            };
+            if (not g.multiple and explicit_cnt >= 2) {
+                var msg: str = "group '" + g.id + "' conflict: '" + first_exp + "' cannot be used with '" + second_exp + "'";
+                return make_arg_error(ArgErrorKind::GroupConflict, cmd, cid, g.id, msg, "");
+            };
+            if (g.required and present_cnt == 0) {
+                var msg: str = "one argument from group '" + g.id + "' is required";
+                return make_arg_error(ArgErrorKind::GroupRequired, cmd, cid, g.id, msg, "");
+            };
+            gi = gi + 1;
+        };
+
+        // 4. required arguments and positional min_args.
+        ai = 0;
+        while (ai < en) {
+            var a: Arg = eff[ai];
+            var aidx: int = frame_find_arg([bor]frames[f], a.id);
+            if (aidx >= 0) {
+                if (a.required and value_source_eq([bor]frames[f].args[aidx].source, [bor]s_miss)) {
+                    var lbl_a: str = arg_label([bor]a);
+                    var msg: str = "the following required argument was not provided: " + lbl_a;
+                    return make_arg_error(ArgErrorKind::MissingRequired, cmd, cid, lbl_a, msg, "");
+                };
+                if (arg_kind_eq([bor]a.kind, [bor]k_pos) and frames[f].args[aidx].present and .len(frames[f].args[aidx].values) < a.min_args) {
+                    var lbl_a: str = arg_label([bor]a);
+                    var msg: str = "too few values for '" + lbl_a + "'";
+                    return make_arg_error(ArgErrorKind::TooFewValues, cmd, cid, lbl_a, msg, "");
+                };
+            };
+            ai = ai + 1;
+        };
+
+        f = f - 1;
+    };
+    return nil;
+};
+
+// Pure POSIX/GNU argv parser entry point.
+fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPair]): ParseOutcome = {
+    if (.len(cmd.nodes) == 0) {
+        return ParseOutcome::Err({
+            kind = ArgErrorKind::InvalidSpec,
+            command_id = 0,
+            command_path = "",
+            subject = "",
+            detail = "command has no root node",
+            suggestion = "",
+            usage_line = "",
+        });
+    };
+
+    var[mut] frames: vec[MatchFrame] = {};
+    frames.push(init_match_frame(cmd, 0));
+    var[mut] active_idx: int = 0;
+    var[mut] active_cid: int = 0;
+    var[mut] eff: vec[Arg] = cmd_effective_args(cmd, 0);
+    var[mut] pos_idxs: vec[int] = positional_indices([bor]eff);
+    var[mut] pos_cursor: int = 0;
+    var[mut] after_dd: bol = false;
+    var[mut] seen_pos: bol = false;
+
+    var k_flag: ArgKind = ArgKind::Flag;
+    var k_cnt: ArgKind = ArgKind::Count;
+    var vt_int: ValueType = ValueType::Int;
+    var vt_flt: ValueType = ValueType::Flt;
+
+    var argc: int = .len(argv);
+    var[mut] i: int = 0;
+    while (i < argc) {
+        var tok: str = argv[i];
+        var node: CommandNode = cmd.nodes[active_cid];
+        var[mut] treat_as_positional: bol = after_dd or (node.stop_at_positional and seen_pos) or tok == "-";
+        var[mut] handled: bol = false;
+
+        if (not treat_as_positional and tok == "--") {
+            after_dd = true;
+            i = i + 1;
+            handled = true;
+        };
+
+        // Long option (--name or --name=val).
+        if (not handled and not treat_as_positional and std::strn::starts_with(tok, "--") and .len(tok) > 2) {
+            var rest: str = std::strn::sub(tok, 2, .len(tok) - 2);
+            var eq_pos: int = std::strn::find(rest, "=");
+            var[mut] name: str = rest;
+            var[mut] has_eq: bol = false;
+            var[mut] attached: str = "";
+            if (eq_pos >= 0) {
+                name = std::strn::sub(rest, 0, eq_pos);
+                has_eq = true;
+                attached = std::strn::sub(rest, eq_pos + 1, .len(rest) - eq_pos - 1);
+            };
+
+            if (not node.disable_help_flag and name == "help" and not has_eq) {
+                return ParseOutcome::Help(parser_basic_help(cmd, active_cid, true));
+            };
+            if (active_cid == 0 and .len(node.version_text) > 0 and not node.disable_version_flag and name == "version" and not has_eq) {
+                return ParseOutcome::Version(node.name + " " + node.version_text);
+            };
+
+            var aidx: int = find_long_arg([bor]eff, name);
+            if (aidx < 0 and std::strn::starts_with(name, "no-")) {
+                var pos_name: str = std::strn::sub(name, 3, .len(name) - 3);
+                var nidx: int = find_negatable_flag([bor]eff, pos_name);
+                if (nidx >= 0) {
+                    if (has_eq) {
+                        return ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "flag '--" + name + "' does not accept a value", ""));
+                    };
+                    var fidx: int = frame_find_arg([bor]frames[active_idx], eff[nidx].id);
+                    frames[active_idx].args[fidx].present = true;
+                    frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
+                    frames[active_idx].args[fidx].bool_val = false;
+                    frames[active_idx].args[fidx].source = ValueSource::Cli;
+                    i = i + 1;
+                    handled = true;
+                };
+            };
+
+            if (not handled and aidx < 0) {
+                if (node.trailing_var_arg and seen_pos) {
+                    frames[active_idx].raw_trailing.push(tok);
+                    i = i + 1;
+                    handled = true;
+                } else if (node.allow_hyphen_values or next_pos_allows_hyphen([bor]eff, [bor]pos_idxs, pos_cursor)) {
+                    treat_as_positional = true;
+                } else {
+                    var tip: str = opt_str_or_empty(suggest_flag(cmd, active_cid, "--" + name));
+                    return ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownArgument, cmd, active_cid, "--" + name, "unexpected argument '--" + name + "' found", tip));
+                };
+            };
+
+            if (not handled and not treat_as_positional) {
+                var a: Arg = eff[aidx];
+                var fidx: int = frame_find_arg([bor]frames[active_idx], a.id);
+                if (arg_kind_eq([bor]a.kind, [bor]k_flag)) {
+                    if (has_eq) {
+                        when (parse_bool_strict(attached)) {
+                            on (bv) {
+                                frames[active_idx].args[fidx].bool_val = bv;
+                                frames[active_idx].args[fidx].present = true;
+                                frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
+                                frames[active_idx].args[fidx].source = ValueSource::Cli;
+                            }
+                            * {
+                                return ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "invalid boolean value '" + attached + "' for '--" + name + "'", ""));
+                            }
+                        };
+                    } else {
+                        frames[active_idx].args[fidx].bool_val = true;
+                        frames[active_idx].args[fidx].present = true;
+                        frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
+                        frames[active_idx].args[fidx].source = ValueSource::Cli;
+                    };
+                    i = i + 1;
+                    handled = true;
+                } else if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
+                    if (has_eq) {
+                        return ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "count flag '--" + name + "' does not accept a value", ""));
+                    };
+                    frames[active_idx].args[fidx].present = true;
+                    frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
+                    frames[active_idx].args[fidx].bool_val = true;
+                    frames[active_idx].args[fidx].source = ValueSource::Cli;
+                    i = i + 1;
+                    handled = true;
+                } else {
+                    var[mut] raw_vals: vec[str] = {};
+                    if (has_eq) { raw_vals.push(attached); };
+                    var[mut] next_i: int = i + 1;
+                    while (.len(raw_vals) < a.min_args) {
+                        if (next_i >= argc or not can_consume_value([bor]a, [bor]node, argv[next_i])) {
+                            var lbl: str = arg_label([bor]a);
+                            if (.len(raw_vals) == 0) {
+                                return ParseOutcome::Err(make_arg_error(ArgErrorKind::MissingValue, cmd, active_cid, lbl, "a value is required for '" + lbl + "' but none was supplied", ""));
+                            };
+                            return ParseOutcome::Err(make_arg_error(ArgErrorKind::TooFewValues, cmd, active_cid, lbl, "too few values for '" + lbl + "'", ""));
+                        };
+                        raw_vals.push(argv[next_i]);
+                        next_i = next_i + 1;
+                    };
+                    if (not has_eq and (a.max_args == 0 - 1 or a.max_args > a.min_args)) {
+                        while ((a.max_args == 0 - 1 or .len(raw_vals) < a.max_args) and next_i < argc) {
+                            var peek: str = argv[next_i];
+                            if (not can_consume_value([bor]a, [bor]node, peek)) { break; };
+                            if (cmd_find_child(cmd, active_cid, peek) >= 0) { break; };
+                            raw_vals.push(peek);
+                            next_i = next_i + 1;
+                        };
+                    };
+                    var rres: RecordRes = record_values(cmd, active_cid, [bor]a, frames[active_idx].args[fidx], [bor]raw_vals, ValueSource::Cli);
+                    when (rres) {
+                        is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
+                        is(RecordRes::Err(err)) { return ParseOutcome::Err(err); }
+                    };
+                    i = next_i;
+                    handled = true;
+                };
+            };
+        };
+
+        // Short flag cluster (-ims, -vvq, -n5) or negative number positional.
+        if (not handled and not treat_as_positional and std::strn::starts_with(tok, "-") and .len(tok) > 1) {
+            if (looks_like_number(tok) and pos_cursor < .len(pos_idxs)) {
+                var next_p: Arg = eff[pos_idxs[pos_cursor]];
+                if (node.allow_hyphen_values or next_p.allow_hyphen_values or value_type_eq([bor]next_p.value_type, [bor]vt_int) or value_type_eq([bor]next_p.value_type, [bor]vt_flt)) {
+                    treat_as_positional = true;
+                };
+            };
+        };
+
+        if (not handled and not treat_as_positional and std::strn::starts_with(tok, "-") and .len(tok) > 1) {
+            var tlen: int = .len(tok);
+            var[mut] k: int = 1;
+            var[mut] next_i: int = i + 1;
+            while (k < tlen) {
+                var ch: str = std::strn::sub(tok, k, 1);
+                if (not node.disable_help_flag and not node.disable_help_short and ch == "h") {
+                    return ParseOutcome::Help(parser_basic_help(cmd, active_cid, false));
+                };
+                if (active_cid == 0 and .len(node.version_text) > 0 and not node.disable_version_flag and ch == "V") {
+                    return ParseOutcome::Version(node.name + " " + node.version_text);
+                };
+                var aidx: int = find_short_arg([bor]eff, ch);
+                if (aidx < 0) {
+                    if (k == 1 and node.trailing_var_arg and seen_pos) {
+                        frames[active_idx].raw_trailing.push(tok);
+                        break;
+                    };
+                    if (k == 1 and (node.allow_hyphen_values or next_pos_allows_hyphen([bor]eff, [bor]pos_idxs, pos_cursor))) {
+                        treat_as_positional = true;
+                        break;
+                    };
+                    return ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownArgument, cmd, active_cid, "-" + ch, "unexpected argument '-" + ch + "' found", ""));
+                };
+                var a: Arg = eff[aidx];
+                var fidx: int = frame_find_arg([bor]frames[active_idx], a.id);
+                if (arg_kind_eq([bor]a.kind, [bor]k_flag)) {
+                    frames[active_idx].args[fidx].bool_val = true;
+                    frames[active_idx].args[fidx].present = true;
+                    frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
+                    frames[active_idx].args[fidx].source = ValueSource::Cli;
+                    k = k + 1;
+                } else if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
+                    frames[active_idx].args[fidx].present = true;
+                    frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
+                    frames[active_idx].args[fidx].bool_val = true;
+                    frames[active_idx].args[fidx].source = ValueSource::Cli;
+                    k = k + 1;
+                } else {
+                    var[mut] raw_vals: vec[str] = {};
+                    var[mut] has_tail: bol = false;
+                    if (k + 1 < tlen) {
+                        raw_vals.push(std::strn::sub(tok, k + 1, tlen - k - 1));
+                        has_tail = true;
+                    };
+                    while (.len(raw_vals) < a.min_args) {
+                        if (next_i >= argc or not can_consume_value([bor]a, [bor]node, argv[next_i])) {
+                            var lbl: str = arg_label([bor]a);
+                            if (.len(raw_vals) == 0) {
+                                return ParseOutcome::Err(make_arg_error(ArgErrorKind::MissingValue, cmd, active_cid, lbl, "a value is required for '" + lbl + "' but none was supplied", ""));
+                            };
+                            return ParseOutcome::Err(make_arg_error(ArgErrorKind::TooFewValues, cmd, active_cid, lbl, "too few values for '" + lbl + "'", ""));
+                        };
+                        raw_vals.push(argv[next_i]);
+                        next_i = next_i + 1;
+                    };
+                    if (not has_tail and (a.max_args == 0 - 1 or a.max_args > a.min_args)) {
+                        while ((a.max_args == 0 - 1 or .len(raw_vals) < a.max_args) and next_i < argc) {
+                            var peek: str = argv[next_i];
+                            if (not can_consume_value([bor]a, [bor]node, peek)) { break; };
+                            if (cmd_find_child(cmd, active_cid, peek) >= 0) { break; };
+                            raw_vals.push(peek);
+                            next_i = next_i + 1;
+                        };
+                    };
+                    var rres: RecordRes = record_values(cmd, active_cid, [bor]a, frames[active_idx].args[fidx], [bor]raw_vals, ValueSource::Cli);
+                    when (rres) {
+                        is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
+                        is(RecordRes::Err(err)) { return ParseOutcome::Err(err); }
+                    };
+                    break;
+                };
+            };
+            if (not treat_as_positional) {
+                i = next_i;
+                handled = true;
+            };
+        };
+
+        // Subcommand or built-in 'help' subcommand dispatch.
+        if (not handled and not after_dd and not seen_pos) {
+            if (tok == "help" and .len(node.child_ids) > 0 and cmd_find_child(cmd, active_cid, "help") < 0) {
+                var[mut] target_id: int = active_cid;
+                var[mut] hi: int = i + 1;
+                while (hi < argc) {
+                    var sub_tok: str = argv[hi];
+                    var nxt_cid: int = cmd_find_child(cmd, target_id, sub_tok);
+                    if (nxt_cid < 0) {
+                        var tip: str = opt_str_or_empty(suggest_subcommand(cmd, target_id, sub_tok));
+                        return ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownSubcommand, cmd, target_id, sub_tok, "unrecognized subcommand '" + sub_tok + "'", tip));
+                    };
+                    target_id = nxt_cid;
+                    hi = hi + 1;
+                };
+                return ParseOutcome::Help(parser_basic_help(cmd, target_id, true));
+            };
+            var cid: int = cmd_find_child(cmd, active_cid, tok);
+            if (cid >= 0) {
+                frames.push(init_match_frame(cmd, cid));
+                active_idx = .len(frames) - 1;
+                active_cid = cid;
+                eff = cmd_effective_args(cmd, cid);
+                pos_idxs = positional_indices([bor]eff);
+                pos_cursor = 0;
+                seen_pos = false;
+                i = i + 1;
+                handled = true;
+            };
+        };
+
+        // Positional binding and trailing_var_arg capture.
+        if (not handled and pos_cursor < .len(pos_idxs)) {
+            var pa_idx: int = pos_idxs[pos_cursor];
+            var pa_spec: Arg = eff[pa_idx];
+            var fidx: int = frame_find_arg([bor]frames[active_idx], pa_spec.id);
+            var is_var: bol = pa_spec.multiple or pa_spec.max_args == 0 - 1;
+            var toks: vec[str] = { tok };
+            var rres: RecordRes = record_values(cmd, active_cid, [bor]pa_spec, frames[active_idx].args[fidx], [bor]toks, ValueSource::Cli);
+            when (rres) {
+                is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
+                is(RecordRes::Err(err)) { return ParseOutcome::Err(err); }
+            };
+            seen_pos = true;
+            if (is_var and node.trailing_var_arg) {
+                frames[active_idx].raw_trailing.push(tok);
+                var[mut] ti: int = i + 1;
+                while (ti < argc) {
+                    var rem: str = argv[ti];
+                    var rem_toks: vec[str] = { rem };
+                    var tres: RecordRes = record_values(cmd, active_cid, [bor]pa_spec, frames[active_idx].args[fidx], [bor]rem_toks, ValueSource::Cli);
+                    when (tres) {
+                        is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
+                        is(RecordRes::Err(err)) { return ParseOutcome::Err(err); }
+                    };
+                    frames[active_idx].raw_trailing.push(rem);
+                    ti = ti + 1;
+                };
+                i = argc;
+                handled = true;
+            } else {
+                if (not is_var) {
+                    if (pa_spec.max_args <= 1 or .len(frames[active_idx].args[fidx].values) >= pa_spec.max_args) {
+                        pos_cursor = pos_cursor + 1;
+                    };
+                };
+                i = i + 1;
+                handled = true;
+            };
+        };
+
+        // Overflow: trailing_var_arg, external subcommand, or error.
+        if (not handled) {
+            if (node.trailing_var_arg and (after_dd or seen_pos)) {
+                frames[active_idx].raw_trailing.push(tok);
+                i = i + 1;
+            } else if (not after_dd and not seen_pos and node.allow_external_subcommands) {
+                frames[active_idx].external_name = tok;
+                var[mut] ei: int = i + 1;
+                while (ei < argc) {
+                    frames[active_idx].external_args.push(argv[ei]);
+                    ei = ei + 1;
+                };
+                break;
+            } else if (not after_dd and .len(node.child_ids) > 0) {
+                var tip: str = opt_str_or_empty(suggest_subcommand(cmd, active_cid, tok));
+                return ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownSubcommand, cmd, active_cid, tok, "unrecognized subcommand '" + tok + "'", tip));
+            } else {
+                return ParseOutcome::Err(make_arg_error(ArgErrorKind::UnexpectedPositional, cmd, active_cid, tok, "unexpected argument '" + tok + "' found", ""));
+            };
+        };
+    };
+
+    frames = propagate_globals(cmd, frames);
+    var env_res: FramesRes = apply_env_and_defaults(cmd, frames, env);
+    when (env_res) {
+        is(FramesRes::Ok(upd_frames)) { frames = upd_frames; }
+        is(FramesRes::Err(err)) { return ParseOutcome::Err(err); }
+    };
+    var con_err: opt[ArgError] = validate_constraints(cmd, [bor]frames);
+    when (con_err) {
+        on (err) { return ParseOutcome::Err(err); }
+        * { }
+    };
+    return ParseOutcome::Ok({ frames = frames, cursor = 0 });
+};

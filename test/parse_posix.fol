@@ -1,0 +1,164 @@
+// Unit tests for POSIX/GNU syntax: clustering, attached values, =, --, -, negatives, --no-flag, num_args, delimiter.
+
+pro[] run_parse_posix_tests(): int = {
+    var[mut] bad: int = 0;
+    var empty_env: vec[libargs::EnvPair] = {};
+
+    // Short flag clustering (-ims, -vvq) and attached short values (-n5, -c/etc/vine.toml, -ivn5).
+    var regx: libargs::Command = libargs::cmd_new("regx")
+    .arg(libargs::flag("ignore-case").short("i"))
+    .arg(libargs::flag("multiline").short("m"))
+    .arg(libargs::flag("dotall").short("s"))
+    .arg(libargs::flag("verbose").short("v").count(true))
+    .arg(libargs::flag("quiet").short("q"))
+    .arg(libargs::option("limit").short("n").value_type(libargs::ValueType::Int))
+    .arg(libargs::option("config").short("c").value_type(libargs::ValueType::Path))
+    .arg(libargs::positional("files").multiple(true));
+
+    var a_cluster: vec[str] = { "-ims", "-vvq", "-n5", "-c/etc/vine.toml" };
+    var o_cluster: libargs::ParseOutcome = libargs::parse_argv([bor]regx, [bor]a_cluster, [bor]empty_env);
+    var[mut] ok_cluster: bol = false;
+    when (o_cluster) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            ok_cluster = m.get_bool("ignore-case") and m.get_bool("multiline") and m.get_bool("dotall")
+            and m.count("verbose") == 2 and m.get_bool("quiet")
+            and m.get_int_or("limit", 0) == 5
+            and m.get_str_or("config", "") == "/etc/vine.toml";
+        }
+        * { }
+    };
+    bad = bad + expect_true("short flag clusters (-ims, -vvq) and attached values (-n5, -c/etc/vine.toml)", ok_cluster);
+
+    var a_mixed: vec[str] = { "-ivn5" };
+    var o_mixed: libargs::ParseOutcome = libargs::parse_argv([bor]regx, [bor]a_mixed, [bor]empty_env);
+    var[mut] ok_mixed: bol = false;
+    when (o_mixed) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            ok_mixed = m.get_bool("ignore-case") and m.count("verbose") == 1 and m.get_int_or("limit", 0) == 5;
+        }
+        * { }
+    };
+    bad = bad + expect_true("mixed short cluster with trailing attached option value (-ivn5)", ok_mixed);
+
+    // --opt=val, --opt= (empty string valid for Str/Path, invalid for Int).
+    var a_eq: vec[str] = { "--config=", "--limit=12" };
+    var o_eq: libargs::ParseOutcome = libargs::parse_argv([bor]regx, [bor]a_eq, [bor]empty_env);
+    var[mut] ok_eq: bol = false;
+    when (o_eq) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            ok_eq = opt_str_eq(m.get_str("config"), "") and m.get_int_or("limit", 0) == 12;
+        }
+        * { }
+    };
+    var a_eq_bad: vec[str] = { "--limit=" };
+    bad = bad + expect_true("--opt=val and --opt= empty string (valid for Path, rejected for Int)",
+        ok_eq and outcome_err_kind_is([bor]libargs::parse_argv([bor]regx, [bor]a_eq_bad, [bor]empty_env), libargs::ArgErrorKind::InvalidValue));
+
+    // -- end-of-options and bare '-' stdin sentinel.
+    var a_dd: vec[str] = { "-c", "-", "--", "-ims", "--limit=9", "-" };
+    var o_dd: libargs::ParseOutcome = libargs::parse_argv([bor]regx, [bor]a_dd, [bor]empty_env);
+    var[mut] ok_dd: bol = false;
+    when (o_dd) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var files: vec[str] = m.get_many("files");
+            ok_dd = m.get_str_or("config", "") == "-"
+            and not m.get_bool("ignore-case")
+            and .len(files) == 3 and files[0] == "-ims" and files[1] == "--limit=9" and files[2] == "-";
+        }
+        * { }
+    };
+    bad = bad + expect_true("-- switches to positional-only and bare '-' works as value and positional", ok_dd);
+
+    // Negative numbers (--seed -42, --offset -0.5) vs non-numeric -foo rejected as MissingValue.
+    var num_cmd: libargs::Command = libargs::cmd_new("num")
+    .arg(libargs::option("seed").value_type(libargs::ValueType::Int))
+    .arg(libargs::option("offset").value_type(libargs::ValueType::Flt))
+    .arg(libargs::option("tag"))
+    .arg(libargs::option("raw").allow_hyphen_values(true));
+
+    var a_neg: vec[str] = { "--seed", "-42", "--offset", "-0.5", "--raw", "-anything" };
+    var o_neg: libargs::ParseOutcome = libargs::parse_argv([bor]num_cmd, [bor]a_neg, [bor]empty_env);
+    var[mut] ok_neg: bol = false;
+    when (o_neg) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            ok_neg = m.get_int_or("seed", 0) == (0 - 42)
+            and opt_flt_is_some(m.get_flt("offset"), 0.0 - 0.5)
+            and m.get_str_or("raw", "") == "-anything";
+        }
+        * { }
+    };
+    var a_bad_neg1: vec[str] = { "--seed", "-foo" };
+    var a_bad_neg2: vec[str] = { "--tag", "-foo" };
+    bad = bad + expect_true("negative numbers accepted via lookahead/allow_hyphen_values; non-numeric -foo returns MissingValue",
+        ok_neg
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]num_cmd, [bor]a_bad_neg1, [bor]empty_env), libargs::ArgErrorKind::MissingValue)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]num_cmd, [bor]a_bad_neg2, [bor]empty_env), libargs::ArgErrorKind::MissingValue));
+
+    // Negatable boolean flag (--color / --no-color) last-wins toggling.
+    var neg_cmd: libargs::Command = libargs::cmd_new("neg").arg(libargs::flag("color").negatable(true));
+    var a_cn: vec[str] = { "--color", "--no-color" };
+    var a_nc: vec[str] = { "--no-color", "--color" };
+    var[mut] ok_tog: bol = false;
+    when (libargs::parse_argv([bor]neg_cmd, [bor]a_cn, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m1)) {
+            when (libargs::parse_argv([bor]neg_cmd, [bor]a_nc, [bor]empty_env)) {
+                is(libargs::ParseOutcome::Ok(m2)) {
+                    ok_tog = m1.is_present("color") and (not m1.get_bool("color")) and m2.get_bool("color");
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("negatable flag --color/--no-color toggles last-wins", ok_tog);
+
+    // num_args(2, 2) repeatable groups + TooFewValues + value_delimiter(",").
+    var grp_cmd: libargs::Command = libargs::cmd_new("grp")
+    .arg(libargs::option("bind").num_args(2, 2).multiple(true))
+    .arg(libargs::option("style").value_delimiter(",").multiple(true))
+    .arg(libargs::option("single-csv").value_delimiter(","));
+
+    var a_grp: vec[str] = { "--bind", "/src", "/dst", "--bind", "/a", "/b", "--style", "bold,italic", "--style", "underline" };
+    var o_grp: libargs::ParseOutcome = libargs::parse_argv([bor]grp_cmd, [bor]a_grp, [bor]empty_env);
+    var[mut] ok_grp: bol = false;
+    when (o_grp) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var groups: vec[vec[str]] = m.get_groups("bind");
+            var styles: vec[str] = m.get_many("style");
+            ok_grp = .len(groups) == 2
+            and .len(groups[0]) == 2 and groups[0][0] == "/src" and groups[0][1] == "/dst"
+            and .len(groups[1]) == 2 and groups[1][0] == "/a" and groups[1][1] == "/b"
+            and .len(styles) == 3 and styles[0] == "bold" and styles[1] == "italic" and styles[2] == "underline";
+        }
+        * { }
+    };
+    var a_few: vec[str] = { "--bind", "/only-one" };
+    var a_many: vec[str] = { "--single-csv", "a,b" };
+    bad = bad + expect_true("num_args(2,2) get_groups, value_delimiter, TooFewValues, and TooManyValues",
+        ok_grp
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]grp_cmd, [bor]a_few, [bor]empty_env), libargs::ArgErrorKind::TooFewValues)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]grp_cmd, [bor]a_many, [bor]empty_env), libargs::ArgErrorKind::TooManyValues));
+
+    // Per-positional allow_hyphen_values(true) accepts -foo and --foo, and greedy num_args accepts negative ints.
+    var hyp_cmd: libargs::Command = libargs::cmd_new("hyp")
+    .arg(libargs::option("nums").value_type(libargs::ValueType::Int).num_args(1, 4))
+    .arg(libargs::flag("done"))
+    .arg(libargs::positional("first").allow_hyphen_values(true))
+    .arg(libargs::positional("second").allow_hyphen_values(true));
+
+    var a_hyp: vec[str] = { "--nums", "1", "-2", "-3", "--done", "-foo", "--bar" };
+    var[mut] ok_hyp: bol = false;
+    when (libargs::parse_argv([bor]hyp_cmd, [bor]a_hyp, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var ns: vec[int] = m.get_many_int("nums");
+            ok_hyp = .len(ns) == 3 and ns[0] == 1 and ns[1] == (0 - 2) and ns[2] == (0 - 3)
+            and m.get_bool("done")
+            and m.get_str_or("first", "") == "-foo"
+            and m.get_str_or("second", "") == "--bar";
+        }
+        * { }
+    };
+    bad = bad + expect_true("per-positional allow_hyphen_values and greedy num_args negative ints", ok_hyp);
+
+    return bad;
+};

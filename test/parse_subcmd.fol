@@ -1,0 +1,201 @@
+// Unit tests for nested subcommands, global flags, help subcommand, stop_at_positional, trailing_var_arg, externals.
+
+pro[] run_parse_subcmd_tests(): int = {
+    var[mut] bad: int = 0;
+    var empty_env: vec[libargs::EnvPair] = {};
+
+    // 2-level nested subcommand (vine daemon run -c /tmp/v.toml) with global flags.
+    var cfg_opt: libargs::Arg = libargs::option("config").short("c").long("config")
+    .value_type(libargs::ValueType::Path).default_val("/etc/libvine/vine.toml").env("VINE_CONFIG");
+    var vine: libargs::Command = libargs::cmd_new("vine")
+    .with_version("0.1.0")
+    .subcommand_required(true)
+    .arg(libargs::flag("verbose").short("v").count(true).global(true))
+    .arg(libargs::flag("ignore-case").short("i").global(true))
+    .arg(libargs::option("profile").global(true).default_val("prod"))
+    .subcommand(libargs::cmd_new("daemon").about("Manage daemon").subcommand_required(true)
+        .subcommand(libargs::cmd_new("run").about("Run foreground").arg(cfg_opt))
+        .subcommand(libargs::cmd_new("stop").about("Stop daemon")));
+
+    // Global before subcommand, after subcommand, and count accumulation across levels.
+    var a1: vec[str] = { "-v", "--profile", "dev", "daemon", "run", "-vv", "-i", "-c", "/tmp/v.toml" };
+    var o1: libargs::ParseOutcome = libargs::parse_argv([bor]vine, [bor]a1, [bor]empty_env);
+    var[mut] ok1: bol = false;
+    when (o1) {
+        is(libargs::ParseOutcome::Ok(m_root)) {
+            when (m_root.subcommand_matches()) {
+                on (m_daemon) {
+                    when (m_daemon.subcommand_matches()) {
+                        on (m_run) {
+                            ok1 = opt_str_eq(m_root.subcommand_name(), "daemon")
+                            and opt_str_eq(m_daemon.subcommand_name(), "run")
+                            and opt_str_none(m_run.subcommand_name())
+                            and m_root.count("verbose") == 3
+                            and m_daemon.count("verbose") == 3
+                            and m_run.count("verbose") == 3
+                            and m_root.get_bool("ignore-case")
+                            and m_run.get_bool("ignore-case")
+                            and m_root.get_str_or("profile", "") == "dev"
+                            and m_run.get_str_or("profile", "") == "dev"
+                            and m_run.get_str_or("config", "") == "/tmp/v.toml";
+                        }
+                        * { }
+                    };
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("2-level subcommand with global flags before/after and count merge", ok1);
+
+    // Child CLI global overrides parent CLI global.
+    var a_ov: vec[str] = { "--profile", "dev", "daemon", "stop", "--profile", "staging" };
+    var[mut] ok_ov: bol = false;
+    when (libargs::parse_argv([bor]vine, [bor]a_ov, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m_root)) {
+            when (m_root.subcommand_matches()) {
+                on (m_d) {
+                    when (m_d.subcommand_matches()) {
+                        on (m_s) {
+                            ok_ov = m_root.get_str_or("profile", "") == "staging"
+                            and m_s.get_str_or("profile", "") == "staging";
+                        }
+                        * { }
+                    };
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("child CLI global option overrides parent CLI global option", ok_ov);
+
+    // help subcommand at root, 1-level, and 2-level + subcommand -h/--help.
+    var h0: vec[str] = { "help" };
+    var h1: vec[str] = { "help", "daemon" };
+    var h2: vec[str] = { "help", "daemon", "run" };
+    var h3: vec[str] = { "daemon", "run", "-h" };
+    var h_bad: vec[str] = { "help", "daemno" };
+    var t0: str = outcome_help_text([bor]libargs::parse_argv([bor]vine, [bor]h0, [bor]empty_env));
+    var t1: str = outcome_help_text([bor]libargs::parse_argv([bor]vine, [bor]h1, [bor]empty_env));
+    var t2: str = outcome_help_text([bor]libargs::parse_argv([bor]vine, [bor]h2, [bor]empty_env));
+    var t3: str = outcome_help_text([bor]libargs::parse_argv([bor]vine, [bor]h3, [bor]empty_env));
+    var obad: libargs::ParseOutcome = libargs::parse_argv([bor]vine, [bor]h_bad, [bor]empty_env);
+    bad = bad + expect_true("help subcommand (0/1/2 levels), subcommand -h, and typo tip on unknown help target",
+        std::strn::contains(t0, "Usage: vine")
+        and std::strn::contains(t1, "Usage: vine daemon")
+        and std::strn::contains(t2, "Usage: vine daemon run")
+        and std::strn::contains(t3, "Usage: vine daemon run")
+        and outcome_err_kind_is([bor]obad, libargs::ArgErrorKind::UnknownSubcommand)
+        and outcome_err_suggestion([bor]obad) == "daemon");
+
+    // stop_at_positional (libregx replace -i pat -repl file.txt).
+    var rep_cmd: libargs::Command = libargs::cmd_new("replace")
+    .stop_at_positional(true)
+    .arg(libargs::flag("ignore-case").short("i"))
+    .arg(libargs::positional("pattern").required(true))
+    .arg(libargs::positional("repl").required(true))
+    .arg(libargs::positional("file").default_val("-"));
+
+    var a_rep: vec[str] = { "-i", "pat", "-repl", "-file" };
+    var[mut] ok_rep: bol = false;
+    when (libargs::parse_argv([bor]rep_cmd, [bor]a_rep, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            ok_rep = m.get_bool("ignore-case")
+            and m.get_str_or("pattern", "") == "pat"
+            and m.get_str_or("repl", "") == "-repl"
+            and m.get_str_or("file", "") == "-file";
+        }
+        * { }
+    };
+    bad = bad + expect_true("stop_at_positional passes -repl and -file as positionals", ok_rep);
+
+    // trailing_var_arg + stop_at_positional (vb --unshare-all --ro-bind /usr /usr ls -la /usr).
+    var vb: libargs::Command = libargs::cmd_new("vb")
+    .trailing_var_arg(true)
+    .stop_at_positional(true)
+    .arg(libargs::flag("unshare-all"))
+    .arg(libargs::option("ro-bind").num_args(2, 2).multiple(true))
+    .arg(libargs::positional("command").multiple(true).required(true));
+
+    var a_vb1: vec[str] = { "--unshare-all", "--ro-bind", "/usr", "/usr", "ls", "-la", "/usr" };
+    var a_vb2: vec[str] = { "--unshare-all", "--", "ls", "-la" };
+    var[mut] ok_vb: bol = false;
+    when (libargs::parse_argv([bor]vb, [bor]a_vb1, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m1)) {
+            when (libargs::parse_argv([bor]vb, [bor]a_vb2, [bor]empty_env)) {
+                is(libargs::ParseOutcome::Ok(m2)) {
+                    var grps: vec[vec[str]] = m1.get_groups("ro-bind");
+                    var tr1: vec[str] = m1.raw_trailing();
+                    var tr2: vec[str] = m2.raw_trailing();
+                    ok_vb = m1.get_bool("unshare-all")
+                    and .len(grps) == 1 and grps[0][0] == "/usr" and grps[0][1] == "/usr"
+                    and .len(tr1) == 3 and tr1[0] == "ls" and tr1[1] == "-la" and tr1[2] == "/usr"
+                    and .len(tr2) == 2 and tr2[0] == "ls" and tr2[1] == "-la";
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("trailing_var_arg captures child command with or without --", ok_vb);
+
+    // allow_external_subcommands (git custom --foo bar).
+    var git_cmd: libargs::Command = libargs::cmd_new("git")
+    .allow_external_subcommands(true)
+    .subcommand(libargs::cmd_new("status"));
+    var a_ext: vec[str] = { "custom", "--foo", "bar" };
+    var[mut] ok_ext: bol = false;
+    when (libargs::parse_argv([bor]git_cmd, [bor]a_ext, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var eargs: vec[str] = m.external_args();
+            ok_ext = opt_str_eq(m.external_subcommand(), "custom")
+            and .len(eargs) == 2 and eargs[0] == "--foo" and eargs[1] == "bar";
+        }
+        * { }
+    };
+    bad = bad + expect_true("allow_external_subcommands captures external name and verbatim args", ok_ext);
+
+    // trailing_var_arg without stop_at_positional captures unknown short and long flags after first positional.
+    var tr_cmd: libargs::Command = libargs::cmd_new("tr")
+    .trailing_var_arg(true)
+    .arg(libargs::positional("head"));
+    var a_tr: vec[str] = { "run", "-z", "--unknown" };
+    var[mut] ok_tr: bol = false;
+    when (libargs::parse_argv([bor]tr_cmd, [bor]a_tr, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var rt: vec[str] = m.raw_trailing();
+            ok_tr = m.get_str_or("head", "") == "run" and .len(rt) == 2 and rt[0] == "-z" and rt[1] == "--unknown";
+        }
+        * { }
+    };
+    bad = bad + expect_true("trailing_var_arg captures unknown short and long flags symmetrically", ok_tr);
+
+    // Shadowed non-global local flag on intermediate subcommand is not overwritten by descendant global.
+    var shad: libargs::Command = libargs::cmd_new("root")
+    .subcommand(libargs::cmd_new("mid")
+        .arg(libargs::flag("mode"))
+        .subcommand(libargs::cmd_new("leaf").arg(libargs::flag("mode").global(true))));
+    var a_shad: vec[str] = { "mid", "leaf", "--mode" };
+    var[mut] ok_shad: bol = false;
+    when (libargs::parse_argv([bor]shad, [bor]a_shad, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m_r)) {
+            when (m_r.subcommand_matches()) {
+                on (m_mid) {
+                    when (m_mid.subcommand_matches()) {
+                        on (m_leaf) {
+                            ok_shad = (not m_mid.get_bool("mode")) and m_leaf.get_bool("mode");
+                        }
+                        * { }
+                    };
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("bottom-up global mirror does not overwrite shadowed non-global parent arg", ok_shad);
+
+    return bad;
+};

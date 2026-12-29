@@ -1,0 +1,120 @@
+// Unit tests for constraints: required, conflicts_with, requires, ArgGroup, ranges, choices, disable_help_short.
+
+pro[] run_parse_constraints_tests(): int = {
+    var[mut] bad: int = 0;
+    var empty_env: vec[libargs::EnvPair] = {};
+
+    // required(true) missing vs satisfied by Env vs Default.
+    var req_cmd: libargs::Command = libargs::cmd_new("req")
+    .arg(libargs::option("out").required(true).env("REQ_OUT"))
+    .arg(libargs::option("mode").required(true).default_val("fast"));
+
+    var empty_argv: vec[str] = {};
+    var env_ok: vec[libargs::EnvPair] = { { key = "REQ_OUT", val = "/tmp/o" } };
+    bad = bad + expect_true("required arg missing returns MissingRequired; satisfied by Env/Default succeeds",
+        outcome_err_kind_is([bor]libargs::parse_argv([bor]req_cmd, [bor]empty_argv, [bor]empty_env), libargs::ArgErrorKind::MissingRequired)
+        and outcome_is_ok([bor]libargs::parse_argv([bor]req_cmd, [bor]empty_argv, [bor]env_ok)));
+
+    // conflicts_with: Cli+Cli and Cli+Env conflict; Default does NOT trigger conflict.
+    var cf_cmd: libargs::Command = libargs::cmd_new("cf")
+    .arg(libargs::option("indent").value_type(libargs::ValueType::Int).default_val("4").env("CF_INDENT").conflicts_with("tabs"))
+    .arg(libargs::flag("tabs").conflicts_with("indent"));
+
+    var a_tabs_only: vec[str] = { "--tabs" };
+    var a_both: vec[str] = { "--indent", "2", "--tabs" };
+    var env_ind: vec[libargs::EnvPair] = { { key = "CF_INDENT", val = "2" } };
+    bad = bad + expect_true("conflicts_with fires on Cli+Cli and Cli+Env, NOT on Default",
+        outcome_is_ok([bor]libargs::parse_argv([bor]cf_cmd, [bor]a_tabs_only, [bor]empty_env))
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cf_cmd, [bor]a_both, [bor]empty_env), libargs::ArgErrorKind::Conflict)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cf_cmd, [bor]a_tabs_only, [bor]env_ind), libargs::ArgErrorKind::Conflict));
+
+    // requires: --tone-mode requires --tone (libcolr pattern).
+    var rq_cmd: libargs::Command = libargs::cmd_new("paint")
+    .arg(libargs::option("tone").int_range(0, 255))
+    .arg(libargs::option("tone-mode").possible_values({ "oklab", "oklch", "srgb" }).requires("tone"));
+
+    var a_rq_miss: vec[str] = { "--tone-mode", "oklch" };
+    var a_rq_ok: vec[str] = { "--tone", "128", "--tone-mode", "oklch" };
+    bad = bad + expect_true("requires fails with MissingDependency when target absent, passes when present",
+        outcome_err_kind_is([bor]libargs::parse_argv([bor]rq_cmd, [bor]a_rq_miss, [bor]empty_env), libargs::ArgErrorKind::MissingDependency)
+        and outcome_is_ok([bor]libargs::parse_argv([bor]rq_cmd, [bor]a_rq_ok, [bor]empty_env)));
+
+    // ArgGroup: mutual exclusion + required group (libbash fmt pattern).
+    var fmt_cmd: libargs::Command = libargs::cmd_new("fmt")
+    .arg(libargs::flag("write"))
+    .arg(libargs::flag("check"))
+    .arg(libargs::option("indent").int_range(0, 64).default_val("4"))
+    .arg(libargs::flag("tabs"))
+    .arg_group(libargs::group_new("mode").args({ "write", "check" }).required(true))
+    .arg_group(libargs::group_new("indent_style").args({ "indent", "tabs" }));
+
+    var a_g_none: vec[str] = { "--tabs" };
+    var a_g_ok: vec[str] = { "--write", "--tabs" };
+    var a_g_conf1: vec[str] = { "--write", "--check" };
+    var a_g_conf2: vec[str] = { "--write", "--tabs", "--indent", "2" };
+    bad = bad + expect_true("ArgGroup enforces required group and mutual exclusion (ignoring defaults)",
+        outcome_err_kind_is([bor]libargs::parse_argv([bor]fmt_cmd, [bor]a_g_none, [bor]empty_env), libargs::ArgErrorKind::GroupRequired)
+        and outcome_is_ok([bor]libargs::parse_argv([bor]fmt_cmd, [bor]a_g_ok, [bor]empty_env))
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]fmt_cmd, [bor]a_g_conf1, [bor]empty_env), libargs::ArgErrorKind::GroupConflict)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]fmt_cmd, [bor]a_g_conf2, [bor]empty_env), libargs::ArgErrorKind::GroupConflict));
+
+    // int_range & flt_range boundary checks.
+    var rng_cmd: libargs::Command = libargs::cmd_new("rng")
+    .arg(libargs::option("steps").int_range(2, 64))
+    .arg(libargs::option("frac").flt_range(0.0, 1.0));
+
+    var r_min: vec[str] = { "--steps", "2", "--frac", "0.0" };
+    var r_max: vec[str] = { "--steps", "64", "--frac", "1.0" };
+    var r_lo: vec[str] = { "--steps", "1" };
+    var r_hi: vec[str] = { "--steps", "65" };
+    var r_flo: vec[str] = { "--frac", "-0.01" };
+    var r_fhi: vec[str] = { "--frac", "1.01" };
+    bad = bad + expect_true("int_range and flt_range accept inclusive endpoints and reject outside",
+        outcome_is_ok([bor]libargs::parse_argv([bor]rng_cmd, [bor]r_min, [bor]empty_env))
+        and outcome_is_ok([bor]libargs::parse_argv([bor]rng_cmd, [bor]r_max, [bor]empty_env))
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]rng_cmd, [bor]r_lo, [bor]empty_env), libargs::ArgErrorKind::InvalidRange)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]rng_cmd, [bor]r_hi, [bor]empty_env), libargs::ArgErrorKind::InvalidRange)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]rng_cmd, [bor]r_flo, [bor]empty_env), libargs::ArgErrorKind::InvalidRange)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]rng_cmd, [bor]r_fhi, [bor]empty_env), libargs::ArgErrorKind::InvalidRange));
+
+    // possible_values exact case-sensitive match + suggestion on typo.
+    var a_ch_case: vec[str] = { "--tone", "10", "--tone-mode", "OKLCH" };
+    var a_ch_typo: vec[str] = { "--tone", "10", "--tone-mode", "oklhc" };
+    var o_ch_typo: libargs::ParseOutcome = libargs::parse_argv([bor]rq_cmd, [bor]a_ch_typo, [bor]empty_env);
+    bad = bad + expect_true("possible_values is case-sensitive and suggests closest valid choice",
+        outcome_err_kind_is([bor]libargs::parse_argv([bor]rq_cmd, [bor]a_ch_case, [bor]empty_env), libargs::ArgErrorKind::InvalidChoice)
+        and outcome_err_kind_is([bor]o_ch_typo, libargs::ArgErrorKind::InvalidChoice)
+        and outcome_err_suggestion([bor]o_ch_typo) == "oklch");
+
+    // disable_help_short(true) allows -h as --host (syslink server start).
+    var sys_cmd: libargs::Command = libargs::cmd_new("start")
+    .disable_help_short(true)
+    .arg(libargs::option("host").short("h").long("host"));
+    var a_host: vec[str] = { "-h", "127.0.0.1" };
+    var a_help: vec[str] = { "--help" };
+    var[mut] ok_host: bol = false;
+    when (libargs::parse_argv([bor]sys_cmd, [bor]a_host, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            ok_host = m.get_str_or("host", "") == "127.0.0.1";
+        }
+        * { }
+    };
+    bad = bad + expect_true("disable_help_short(true) frees -h for user option while --help still triggers Help",
+        ok_host and std::strn::contains(outcome_help_text([bor]libargs::parse_argv([bor]sys_cmd, [bor]a_help, [bor]empty_env)), "Usage: start"));
+
+    // Falsy or empty env var on a Flag must not trigger conflicts_with or ArgGroup conflict.
+    var env_cf: libargs::Command = libargs::cmd_new("envcf")
+    .arg(libargs::flag("a").env("ENVCF_A").conflicts_with("b"))
+    .arg(libargs::flag("b"))
+    .arg_group(libargs::group_new("ab").args({ "a", "b" }));
+    var a_b_only: vec[str] = { "--b" };
+    var env_zero: vec[libargs::EnvPair] = { { key = "ENVCF_A", val = "0" } };
+    var env_empty: vec[libargs::EnvPair] = { { key = "ENVCF_A", val = "" } };
+    var env_one: vec[libargs::EnvPair] = { { key = "ENVCF_A", val = "1" } };
+    bad = bad + expect_true("falsy/empty flag env var does not trigger conflicts_with or group conflict",
+        outcome_is_ok([bor]libargs::parse_argv([bor]env_cf, [bor]a_b_only, [bor]env_zero))
+        and outcome_is_ok([bor]libargs::parse_argv([bor]env_cf, [bor]a_b_only, [bor]env_empty))
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]env_cf, [bor]a_b_only, [bor]env_one), libargs::ArgErrorKind::Conflict));
+
+    return bad;
+};

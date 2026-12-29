@@ -1,0 +1,56 @@
+// Unit tests for Damerau-Levenshtein distance and flag/subcommand/choice typo suggestions.
+
+pro[] run_suggest_tests(): int = {
+    var[mut] bad: int = 0;
+    var empty_env: vec[libargs::EnvPair] = {};
+
+    // Damerau-Levenshtein (OSA) exact distance table.
+    bad = bad + expect_true("damerau_levenshtein exact edit distances including transposition",
+        libargs::damerau_levenshtein("indent", "indent") == 0
+        and libargs::damerau_levenshtein("", "abc") == 3
+        and libargs::damerau_levenshtein("abc", "") == 3
+        and libargs::damerau_levenshtein("indnt", "indent") == 1
+        and libargs::damerau_levenshtein("indents", "indent") == 1
+        and libargs::damerau_levenshtein("indant", "indent") == 1
+        and libargs::damerau_levenshtein("indnet", "indent") == 1
+        and libargs::damerau_levenshtein("daemno", "daemon") == 1
+        and libargs::damerau_levenshtein("oklhc", "oklch") == 1);
+
+    // Flag suggestion: typo, negatable, global, skips hidden, rejects distant garbage.
+    var cmd: libargs::Command = libargs::cmd_new("tool")
+    .arg(libargs::flag("global-trace").global(true))
+    .arg(libargs::flag("secret-flag").hidden(true))
+    .arg(libargs::flag("color").negatable(true))
+    .subcommand(libargs::cmd_new("fmt")
+        .arg(libargs::option("indent").value_type(libargs::ValueType::Int)))
+    .subcommand(libargs::cmd_new("daemon"));
+
+    var a_indnt: vec[str] = { "fmt", "--indnt" };
+    var o_indnt: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]a_indnt, [bor]empty_env);
+    var a_glob: vec[str] = { "fmt", "--global-trac" };
+    var o_glob: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]a_glob, [bor]empty_env);
+    var a_neg: vec[str] = { "--no-colr" };
+    var o_neg: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]a_neg, [bor]empty_env);
+    var a_hid: vec[str] = { "--secret-fla" };
+    var o_hid: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]a_hid, [bor]empty_env);
+    var a_garb: vec[str] = { "fmt", "--zzzzzzzz" };
+    var o_garb: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]a_garb, [bor]empty_env);
+    var a_sub: vec[str] = { "daemno" };
+    var o_sub: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]a_sub, [bor]empty_env);
+
+    bad = bad + expect_true("suggest_flag suggests local, inherited global, and --no-<flag> typos",
+        outcome_err_kind_is([bor]o_indnt, libargs::ArgErrorKind::UnknownArgument)
+        and outcome_err_suggestion([bor]o_indnt) == "--indent"
+        and outcome_err_suggestion([bor]o_glob) == "--global-trace"
+        and outcome_err_suggestion([bor]o_neg) == "--no-color");
+
+    bad = bad + expect_true("suggest_flag skips hidden flags and emits no garbage tip for distant tokens",
+        outcome_err_suggestion([bor]o_hid) == ""
+        and outcome_err_suggestion([bor]o_garb) == "");
+
+    bad = bad + expect_true("suggest_subcommand suggests closest subcommand on typo",
+        outcome_err_kind_is([bor]o_sub, libargs::ArgErrorKind::UnknownSubcommand)
+        and outcome_err_suggestion([bor]o_sub) == "daemon");
+
+    return bad;
+};

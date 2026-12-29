@@ -1,0 +1,161 @@
+// Typed query API over parsed Matches frames.
+
+fun matches_find_arg(m[bor]: Matches, id: str): int = {
+    if (m.cursor < 0 or m.cursor >= .len(m.frames)) { return 0 - 1; };
+    var args: vec[ParsedArg] = m.frames[m.cursor].args;
+    var n: int = .len(args);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (args[i].id == id) { return i; };
+        i = i + 1;
+    };
+    return 0 - 1;
+};
+
+fun[exp] (Matches[bor])is_present(id: str): bol = {
+    var idx: int = matches_find_arg(self, id);
+    if (idx < 0) { return false; };
+    return self.frames[self.cursor].args[idx].present;
+};
+
+fun[exp] (Matches[bor])count(id: str): int = {
+    var idx: int = matches_find_arg(self, id);
+    if (idx < 0) { return 0; };
+    return self.frames[self.cursor].args[idx].occurrences;
+};
+
+fun[exp] (Matches[bor])get_str(id: str): opt[str] = {
+    var idx: int = matches_find_arg(self, id);
+    if (idx < 0) { return nil; };
+    var vals: vec[str] = self.frames[self.cursor].args[idx].values;
+    if (.len(vals) == 0) { return nil; };
+    return vals[0];
+};
+
+fun[exp] (Matches[bor])get_str_or(id: str, fallback: str): str = {
+    when (self.get_str(id)) {
+        on (v) { return v; }
+        * { return fallback; }
+    };
+};
+
+fun[exp] (Matches[bor])get_int(id: str): opt[int] = {
+    when (self.get_str(id)) {
+        on (v) { return parse_int_strict(v); }
+        * { return nil; }
+    };
+};
+
+fun[exp] (Matches[bor])get_int_or(id: str, fallback: int): int = {
+    when (self.get_int(id)) {
+        on (v) { return v; }
+        * { return fallback; }
+    };
+};
+
+fun[exp] (Matches[bor])get_flt(id: str): opt[flt] = {
+    when (self.get_str(id)) {
+        on (v) { return parse_flt_strict(v); }
+        * { return nil; }
+    };
+};
+
+fun[exp] (Matches[bor])get_flt_or(id: str, fallback: flt): flt = {
+    when (self.get_flt(id)) {
+        on (v) { return v; }
+        * { return fallback; }
+    };
+};
+
+fun[exp] (Matches[bor])get_bool(id: str): bol = {
+    var idx: int = matches_find_arg(self, id);
+    if (idx < 0) { return false; };
+    var pa: ParsedArg = self.frames[self.cursor].args[idx];
+    if (.len(pa.values) > 0) {
+        when (parse_bool_strict(pa.values[0])) {
+            on (bv) { return bv; }
+            * { return pa.bool_val; }
+        };
+    };
+    return pa.bool_val;
+};
+
+fun[exp] (Matches[bor])get_many(id: str): vec[str] = {
+    var idx: int = matches_find_arg(self, id);
+    if (idx < 0) { return {}; };
+    return self.frames[self.cursor].args[idx].values;
+};
+
+fun[exp] (Matches[bor])get_many_int(id: str): vec[int] = {
+    var raw: vec[str] = self.get_many(id);
+    var n: int = .len(raw);
+    var[mut] out: vec[int] = {};
+    var[mut] i: int = 0;
+    while (i < n) {
+        when (parse_int_strict(raw[i])) {
+            on (iv) { out.push(iv); }
+            * { }
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] (Matches[bor])get_groups(id: str): vec[vec[str]] = {
+    var idx: int = matches_find_arg(self, id);
+    if (idx < 0) { return {}; };
+    var pa: ParsedArg = self.frames[self.cursor].args[idx];
+    var gcount: int = .len(pa.group_sizes);
+    var vcount: int = .len(pa.values);
+    var[mut] groups: vec[vec[str]] = {};
+    var[mut] pos: int = 0;
+    var[mut] g: int = 0;
+    while (g < gcount) {
+        var sz: int = pa.group_sizes[g];
+        var[mut] grp: vec[str] = {};
+        var[mut] k: int = 0;
+        while (k < sz and pos < vcount) {
+            grp.push(pa.values[pos]);
+            pos = pos + 1;
+            k = k + 1;
+        };
+        groups.push(grp);
+        g = g + 1;
+    };
+    return groups;
+};
+
+fun[exp] (Matches[bor])value_source(id: str): ValueSource = {
+    var idx: int = matches_find_arg(self, id);
+    if (idx < 0) { return ValueSource::Missing; };
+    return self.frames[self.cursor].args[idx].source;
+};
+
+fun[exp] (Matches[bor])subcommand_name(): opt[str] = {
+    var nxt: int = self.cursor + 1;
+    if (nxt < 0 or nxt >= .len(self.frames)) { return nil; };
+    return self.frames[nxt].name;
+};
+
+fun[exp] (Matches[bor])subcommand_matches(): opt[Matches] = {
+    var nxt: int = self.cursor + 1;
+    if (nxt < 0 or nxt >= .len(self.frames)) { return nil; };
+    return { frames = self.frames, cursor = nxt };
+};
+
+fun[exp] (Matches[bor])raw_trailing(): vec[str] = {
+    if (self.cursor < 0 or self.cursor >= .len(self.frames)) { return {}; };
+    return self.frames[self.cursor].raw_trailing;
+};
+
+fun[exp] (Matches[bor])external_subcommand(): opt[str] = {
+    if (self.cursor < 0 or self.cursor >= .len(self.frames)) { return nil; };
+    var ext: str = self.frames[self.cursor].external_name;
+    if (.len(ext) == 0) { return nil; };
+    return ext;
+};
+
+fun[exp] (Matches[bor])external_args(): vec[str] = {
+    if (self.cursor < 0 or self.cursor >= .len(self.frames)) { return {}; };
+    return self.frames[self.cursor].external_args;
+};

@@ -15,6 +15,11 @@ pro[] main(): int = {
     bad = bad + expect_true("libargs version is non-empty", libargs::VERSION == "0.1.0");
     bad = bad + expect_true("exit code constants", libargs::EXIT_OK == 0 and libargs::EXIT_USAGE == 2);
     bad = bad + run_spec_and_values_tests();
+    bad = bad + run_parse_basic_tests();
+    bad = bad + run_parse_posix_tests();
+    bad = bad + run_parse_subcmd_tests();
+    bad = bad + run_parse_constraints_tests();
+    bad = bad + run_suggest_tests();
     var _f: str = std::io::echo_str("failures: " + std::fmt::int_to_str(bad));
     return bad;
 };
