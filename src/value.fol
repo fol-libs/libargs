@@ -109,7 +109,7 @@ fun[exp] parse_env_bool(raw: str): opt[bol] = {
     return parse_bool_strict(raw);
 };
 
-// Match ^-[0-9]+(\.[0-9]+)?$ strictly for negative numeric lookahead.
+// Match negative integer or float literals (-5, -.5, -5., -1e-3, -1.5E+2) strictly.
 fun[exp] looks_like_number(raw: str): bol = {
     var n: int = .len(raw);
     if (n < 2) { return false; };
@@ -125,21 +125,42 @@ fun[exp] looks_like_number(raw: str): bol = {
             break;
         };
     };
-    if (int_digits == 0) { return false; };
-    if (i == n) { return true; };
-    if (std::strn::byte_at(raw, i) != 46) { return false; };
-    i = i + 1;
     var[mut] frac_digits: int = 0;
-    while (i < n) {
-        var b: int = std::strn::byte_at(raw, i);
-        if (b >= 48 and b <= 57) {
-            frac_digits = frac_digits + 1;
-            i = i + 1;
-        } else {
-            return false;
+    if (i < n and std::strn::byte_at(raw, i) == 46) {
+        i = i + 1;
+        while (i < n) {
+            var b: int = std::strn::byte_at(raw, i);
+            if (b >= 48 and b <= 57) {
+                frac_digits = frac_digits + 1;
+                i = i + 1;
+            } else {
+                break;
+            };
         };
     };
-    return frac_digits > 0;
+    if (int_digits == 0 and frac_digits == 0) { return false; };
+    if (i < n) {
+        var eb: int = std::strn::byte_at(raw, i);
+        if (eb == 101 or eb == 69) {
+            i = i + 1;
+            if (i < n) {
+                var sb: int = std::strn::byte_at(raw, i);
+                if (sb == 45 or sb == 43) { i = i + 1; };
+            };
+            var[mut] exp_digits: int = 0;
+            while (i < n) {
+                var b: int = std::strn::byte_at(raw, i);
+                if (b >= 48 and b <= 57) {
+                    exp_digits = exp_digits + 1;
+                    i = i + 1;
+                } else {
+                    break;
+                };
+            };
+            if (exp_digits == 0) { return false; };
+        };
+    };
+    return i == n;
 };
 
 // Range and discrete choice predicates.

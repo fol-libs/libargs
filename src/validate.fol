@@ -1,4 +1,4 @@
-// Static Command specification linter checking naming, collisions, arity, ranges, and references.
+// Static Command specification linter checking naming, collisions, arity, defaults, ranges, and references.
 
 fun[exp] is_valid_short_str(s: str): bol = {
     if (.len(s) != 1) { return false; };
@@ -32,6 +32,70 @@ fun make_issue(path: str, arg_id: str, msg: str): SpecIssue = {
     return { command_path = path, arg_id = arg_id, message = msg };
 };
 
+fun check_static_value(a[bor]: Arg, raw: str): str = {
+    var k_flag: ArgKind = ArgKind::Flag;
+    var k_cnt: ArgKind = ArgKind::Count;
+    if (arg_kind_eq([bor]a.kind, [bor]k_flag)) {
+        when (parse_bool_strict(raw)) {
+            on (_bv) { return ""; }
+            * { return "invalid boolean default '" + raw + "'"; }
+        };
+    };
+    if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
+        when (parse_int_strict(raw)) {
+            on (iv) {
+                if (iv < 0) { return "negative count default '" + raw + "'"; };
+                return "";
+            }
+            * { return "invalid count default '" + raw + "'"; }
+        };
+    };
+    var[mut] pieces: vec[str] = { raw };
+    if (.len(a.value_delimiter) > 0) {
+        pieces = std::strn::split(raw, a.value_delimiter);
+    };
+    var pn: int = .len(pieces);
+    var[mut] i: int = 0;
+    while (i < pn) {
+        var piece: str = pieces[i];
+        when (a.value_type) {
+            is(ValueType::Int) {
+                when (parse_int_strict(piece)) {
+                    on (iv) {
+                        if (not check_int_range(a, iv)) {
+                            return "default '" + piece + "' is out of int_range";
+                        };
+                    }
+                    * { return "invalid integer default '" + piece + "'"; }
+                };
+            }
+            is(ValueType::Flt) {
+                when (parse_flt_strict(piece)) {
+                    on (fv) {
+                        if (not check_flt_range(a, fv)) {
+                            return "default '" + piece + "' is out of flt_range";
+                        };
+                    }
+                    * { return "invalid float default '" + piece + "'"; }
+                };
+            }
+            is(ValueType::Bool) {
+                when (parse_bool_strict(piece)) {
+                    on (_bv) { }
+                    * { return "invalid boolean default '" + piece + "'"; }
+                };
+            }
+            is(ValueType::Str) { }
+            is(ValueType::Path) { }
+        };
+        if (not check_possible_value(a, piece)) {
+            return "default '" + piece + "' is not in possible_values";
+        };
+        i = i + 1;
+    };
+    return "";
+};
+
 // Lint every node in a Command arena and return all discovered SpecIssues.
 fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
     var[mut] issues: vec[SpecIssue] = {};
@@ -43,6 +107,7 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
 
     var k_pos: ArgKind = ArgKind::Positional;
     var k_flag: ArgKind = ArgKind::Flag;
+    var k_cnt: ArgKind = ArgKind::Count;
     var[mut] nid: int = 0;
     while (nid < node_count) {
         var node: CommandNode = cmd.nodes[nid];
@@ -51,7 +116,7 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
             issues.push(make_issue(path, "", "command name must not be empty"));
         };
 
-        // Check duplicate child subcommand names.
+        // Check duplicate child subcommand names and aliases.
         var[mut] seen_children: vec[str] = {};
         var cn: int = .len(node.child_ids);
         var[mut] ci: int = 0;
@@ -66,18 +131,59 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
                 } else {
                     seen_children.push(cname);
                 };
+                var cals: vec[str] = cmd.nodes[cid].aliases;
+                var[mut] cal_i: int = 0;
+                while (cal_i < .len(cals)) {
+                    var cal: str = cals[cal_i];
+                    if (.len(cal) == 0) {
+                        issues.push(make_issue(path, cname, "subcommand alias must not be empty"));
+                    } else if (str_vec_contains([bor]seen_children, cal)) {
+                        issues.push(make_issue(path, cname, "duplicate subcommand alias '" + cal + "'"));
+                    } else {
+                        seen_children.push(cal);
+                    };
+                    cal_i = cal_i + 1;
+                };
             };
             ci = ci + 1;
         };
 
+        // Collect inherited non-shadowed ancestor global names for collision checks.
         var eff_args: vec[Arg] = cmd_effective_args(cmd, nid);
+        var an: int = .len(node.args);
+        var[mut] inh_shorts: vec[str] = {};
+        var[mut] inh_longs: vec[str] = {};
+        var[mut] gi_inh: int = an;
+        while (gi_inh < .len(eff_args)) {
+            var ga: Arg = eff_args[gi_inh];
+            if (not arg_kind_eq([bor]ga.kind, [bor]k_pos)) {
+                if (.len(ga.short_name) > 0) { inh_shorts.push(ga.short_name); };
+                if (.len(ga.long_name) > 0) {
+                    inh_longs.push(ga.long_name);
+                    if (ga.negatable and arg_kind_eq([bor]ga.kind, [bor]k_flag)) {
+                        inh_longs.push("no-" + ga.long_name);
+                    };
+                };
+                var[mut] gak: int = 0;
+                while (gak < .len(ga.aliases)) {
+                    if (.len(ga.aliases[gak]) == 1) {
+                        inh_shorts.push(ga.aliases[gak]);
+                    } else if (.len(ga.aliases[gak]) > 1) {
+                        inh_longs.push(ga.aliases[gak]);
+                    };
+                    gak = gak + 1;
+                };
+            };
+            gi_inh = gi_inh + 1;
+        };
+
+        var has_ver: bol = .len(node.version_text) > 0 and not node.disable_version_flag;
         var[mut] seen_ids: vec[str] = {};
         var[mut] seen_shorts: vec[str] = {};
         var[mut] seen_longs: vec[str] = {};
         var[mut] seen_optional_pos: bol = false;
         var[mut] seen_variadic_pos: bol = false;
 
-        var an: int = .len(node.args);
         var[mut] ai: int = 0;
         while (ai < an) {
             var a: Arg = node.args[ai];
@@ -92,11 +198,23 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
             if (not arity_valid(a.min_args, a.max_args)) {
                 issues.push(make_issue(path, a.id, "invalid num_args bounds"));
             };
+            if ((arg_kind_eq([bor]a.kind, [bor]k_flag) or arg_kind_eq([bor]a.kind, [bor]k_cnt)) and a.min_args > 0) {
+                issues.push(make_issue(path, a.id, "flag or count argument must have min_args == 0"));
+            };
             if (a.has_int_range and a.int_min > a.int_max) {
                 issues.push(make_issue(path, a.id, "inverted int_range bounds"));
             };
             if (a.has_flt_range and a.flt_min > a.flt_max) {
                 issues.push(make_issue(path, a.id, "inverted flt_range bounds"));
+            };
+
+            if (a.has_default) {
+                var derr: str = check_static_value([bor]a, a.default_value);
+                if (.len(derr) > 0) { issues.push(make_issue(path, a.id, derr)); };
+            };
+            if (a.has_default_missing) {
+                var merr: str = check_static_value([bor]a, a.default_missing_val);
+                if (.len(merr) > 0) { issues.push(make_issue(path, a.id, "default_missing_value: " + merr)); };
             };
 
             var is_pos: bol = arg_kind_eq([bor]a.kind, [bor]k_pos);
@@ -120,6 +238,12 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
                         if (a.short_name == "h" and not node.disable_help_flag and not node.disable_help_short) {
                             issues.push(make_issue(path, a.id, "short flag '-h' collides with help; set disable_help_short(true)"));
                         };
+                        if (a.short_name == "V" and has_ver) {
+                            issues.push(make_issue(path, a.id, "short flag '-V' collides with version; set disable_version_flag(true)"));
+                        };
+                        if (str_vec_contains([bor]inh_shorts, a.short_name)) {
+                            issues.push(make_issue(path, a.id, "short flag '-" + a.short_name + "' collides with inherited global flag"));
+                        };
                         if (str_vec_contains([bor]seen_shorts, a.short_name)) {
                             issues.push(make_issue(path, a.id, "duplicate short flag '-" + a.short_name + "'"));
                         } else {
@@ -130,13 +254,27 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
                 if (.len(a.long_name) > 0) {
                     if (not is_valid_long_name(a.long_name)) {
                         issues.push(make_issue(path, a.id, "invalid long name '" + a.long_name + "'"));
-                    } else if (str_vec_contains([bor]seen_longs, a.long_name)) {
-                        issues.push(make_issue(path, a.id, "duplicate long name '--" + a.long_name + "'"));
                     } else {
-                        seen_longs.push(a.long_name);
+                        if (a.long_name == "help" and not node.disable_help_flag) {
+                            issues.push(make_issue(path, a.id, "long flag '--help' collides with built-in help; set disable_help_flag(true)"));
+                        };
+                        if (a.long_name == "version" and has_ver) {
+                            issues.push(make_issue(path, a.id, "long flag '--version' collides with version; set disable_version_flag(true)"));
+                        };
+                        if (str_vec_contains([bor]inh_longs, a.long_name)) {
+                            issues.push(make_issue(path, a.id, "long name '--" + a.long_name + "' collides with inherited global flag"));
+                        };
+                        if (str_vec_contains([bor]seen_longs, a.long_name)) {
+                            issues.push(make_issue(path, a.id, "duplicate long name '--" + a.long_name + "'"));
+                        } else {
+                            seen_longs.push(a.long_name);
+                        };
                     };
                     if (a.negatable and arg_kind_eq([bor]a.kind, [bor]k_flag)) {
                         var neg_name: str = "no-" + a.long_name;
+                        if (str_vec_contains([bor]inh_longs, neg_name)) {
+                            issues.push(make_issue(path, a.id, "negatable flag '--" + neg_name + "' collides with inherited global flag"));
+                        };
                         if (str_vec_contains([bor]seen_longs, neg_name)) {
                             issues.push(make_issue(path, a.id, "negatable flag '--" + neg_name + "' collides with existing long name"));
                         } else {
@@ -156,6 +294,12 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
                             if (al == "h" and not node.disable_help_flag and not node.disable_help_short) {
                                 issues.push(make_issue(path, a.id, "short alias '-h' collides with help; set disable_help_short(true)"));
                             };
+                            if (al == "V" and has_ver) {
+                                issues.push(make_issue(path, a.id, "short alias '-V' collides with version; set disable_version_flag(true)"));
+                            };
+                            if (str_vec_contains([bor]inh_shorts, al)) {
+                                issues.push(make_issue(path, a.id, "short alias '-" + al + "' collides with inherited global flag"));
+                            };
                             if (str_vec_contains([bor]seen_shorts, al)) {
                                 issues.push(make_issue(path, a.id, "duplicate short alias '-" + al + "'"));
                             } else {
@@ -165,10 +309,21 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
                     } else {
                         if (not is_valid_long_name(al)) {
                             issues.push(make_issue(path, a.id, "invalid long alias '" + al + "'"));
-                        } else if (str_vec_contains([bor]seen_longs, al)) {
-                            issues.push(make_issue(path, a.id, "duplicate long alias '--" + al + "'"));
                         } else {
-                            seen_longs.push(al);
+                            if (al == "help" and not node.disable_help_flag) {
+                                issues.push(make_issue(path, a.id, "long alias '--help' collides with built-in help; set disable_help_flag(true)"));
+                            };
+                            if (al == "version" and has_ver) {
+                                issues.push(make_issue(path, a.id, "long alias '--version' collides with version; set disable_version_flag(true)"));
+                            };
+                            if (str_vec_contains([bor]inh_longs, al)) {
+                                issues.push(make_issue(path, a.id, "long alias '--" + al + "' collides with inherited global flag"));
+                            };
+                            if (str_vec_contains([bor]seen_longs, al)) {
+                                issues.push(make_issue(path, a.id, "duplicate long alias '--" + al + "'"));
+                            } else {
+                                seen_longs.push(al);
+                            };
                         };
                     };
                     ali_i = ali_i + 1;
@@ -200,6 +355,18 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
                 rqi = rqi + 1;
             };
 
+            var ovn: int = .len(a.overrides_with);
+            var[mut] ovi: int = 0;
+            while (ovi < ovn) {
+                var tid: str = a.overrides_with[ovi];
+                if (tid == a.id) {
+                    issues.push(make_issue(path, a.id, "argument cannot override itself"));
+                } else if (not arg_list_has_id([bor]eff_args, tid)) {
+                    issues.push(make_issue(path, a.id, "dangling overrides_with target '" + tid + "'"));
+                };
+                ovi = ovi + 1;
+            };
+
             ai = ai + 1;
         };
 
@@ -220,9 +387,15 @@ fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
             if (gmn == 0) {
                 issues.push(make_issue(path, g.id, "group '" + g.id + "' has no member arguments"));
             };
+            var[mut] seen_members: vec[str] = {};
             var[mut] gmi: int = 0;
             while (gmi < gmn) {
                 var mid: str = g.arg_ids[gmi];
+                if (str_vec_contains([bor]seen_members, mid)) {
+                    issues.push(make_issue(path, g.id, "group '" + g.id + "' contains duplicate member '" + mid + "'"));
+                } else {
+                    seen_members.push(mid);
+                };
                 if (not arg_list_has_id([bor]eff_args, mid)) {
                     issues.push(make_issue(path, g.id, "group '" + g.id + "' references unknown argument '" + mid + "'"));
                 };

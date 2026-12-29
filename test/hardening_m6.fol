@@ -1,0 +1,241 @@
+// Round 2 Milestone 6 regression tests: P0/P1/P2 parser, linter, suggester, and Matches hardening.
+
+fun outcome_err_detail(o[bor]: libargs::ParseOutcome): str = {
+    when (o) {
+        is(libargs::ParseOutcome::Err(e)) { return e.detail; }
+        * { return ""; }
+    };
+};
+
+pro[] run_hardening_m6_tests(): int = {
+    var[mut] bad: int = 0;
+    var empty_env: vec[libargs::EnvPair] = {};
+    var empty_argv: vec[str] = {};
+
+    // 1. INT64_MIN, float overflow, and ValueHint builder.
+    var min_i64: int = (0 - 9223372036854775807) - 1;
+    var vh_arg: libargs::Arg = libargs::option("dir").value_hint(libargs::ValueHint::DirPath);
+    var vh_dir: libargs::ValueHint = libargs::ValueHint::DirPath;
+    bad = bad + expect_true("INT64_MIN parses, 1e309 float overflow rejected, ValueHint stored",
+        opt_int_is_some(libargs::parse_int_strict("-9223372036854775808"), min_i64)
+        and opt_flt_is_none(libargs::parse_flt_strict("1e309"))
+        and libargs::value_hint_eq([bor]vh_arg.value_hint, [bor]vh_dir));
+
+    // 2. Expanded validate_spec checks.
+    var bad_spec: libargs::Command = libargs::cmd_new("")
+    .with_version("1.0.0")
+    .arg(libargs::flag("g").short("g").long("glob").global(true))
+    .arg(libargs::flag("h2").long("help"))
+    .arg(libargs::flag("v2").short("V").long("version"))
+    .arg(libargs::flag("badmin").num_args(1, 1))
+    .arg(libargs::option("baddef").int_range(1, 10).default_val("99").default_missing_value("abc"))
+    .arg(libargs::flag("ov").overrides_with("ov").overrides_with("ghost"))
+    .arg_group(libargs::group_new("dup").args({ "g", "g" }))
+    .subcommand(libargs::cmd_new("sub")
+        .with_version("2.0.0")
+        .alias("s")
+        .alias("")
+        .arg(libargs::flag("local_g").short("g").long("glob"))
+        .arg(libargs::flag("sub_v").short("V")))
+    .subcommand(libargs::cmd_new("other").alias("s"));
+    var iss: vec[libargs::SpecIssue] = libargs::validate_spec([bor]bad_spec);
+    bad = bad + expect_true("validate_spec catches empty name, global/help/version collisions, dup group members, bad defaults, bad aliases, overrides_with",
+        issues_contain([bor]iss, "command name must not be empty")
+        and issues_contain([bor]iss, "collides with built-in help")
+        and issues_contain([bor]iss, "collides with version")
+        and issues_contain([bor]iss, "collides with inherited global")
+        and issues_contain([bor]iss, "min_args == 0")
+        and issues_contain([bor]iss, "out of int_range")
+        and issues_contain([bor]iss, "default_missing_value")
+        and issues_contain([bor]iss, "cannot override itself")
+        and issues_contain([bor]iss, "dangling overrides_with")
+        and issues_contain([bor]iss, "duplicate member")
+        and issues_contain([bor]iss, "alias must not be empty")
+        and issues_contain([bor]iss, "duplicate subcommand alias"));
+
+    // 3. num_args + value_delimiter (split before min_args; enforce max_args even when multiple).
+    var delim_cmd: libargs::Command = libargs::cmd_new("dlm")
+    .arg(libargs::option("style").num_args(2, 3).value_delimiter(",").multiple(true))
+    .arg(libargs::option("vals").value_type(libargs::ValueType::Flt).num_args(1, 4))
+    .subcommand(libargs::cmd_new("go"));
+    var a_dlm_ok: vec[str] = { "--style", "a,b", "--vals", "-.5", "-1e-3", "help" };
+    var a_dlm_many: vec[str] = { "--style", "a,b,c,d" };
+    var o_dlm_ok: libargs::ParseOutcome = libargs::parse_argv([bor]delim_cmd, [bor]a_dlm_ok, [bor]empty_env);
+    var[mut] ok_dlm: bol = false;
+    when (o_dlm_ok) {
+        is(libargs::ParseOutcome::Help(_h)) { ok_dlm = true; }
+        * { }
+    };
+    var a_dlm_flt: vec[str] = { "--style", "a,b", "--vals", "-.5", "-1e-3" };
+    var[mut] ok_flt_many: bol = false;
+    when (libargs::parse_argv([bor]delim_cmd, [bor]a_dlm_flt, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var st: vec[str] = m.get_many("style");
+            var fs: vec[flt] = m.get_many_flt("vals");
+            ok_flt_many = .len(st) == 2 and st[0] == "a" and st[1] == "b"
+            and .len(fs) == 2 and opt_flt_is_some(fs[0], 0.0 - 0.5) and opt_flt_is_some(fs[1], 0.0 - 0.001);
+        }
+        * { }
+    };
+    bad = bad + expect_true("value_delimiter satisfies num_args(2,3), enforces max_args when multiple, stops greedy before help, get_many_flt works",
+        ok_dlm and ok_flt_many
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]delim_cmd, [bor]a_dlm_many, [bor]empty_env), libargs::ArgErrorKind::TooManyValues));
+
+    // 4. Short/single-dash suggestions (-H -> -h, -v -> -V, -indnt -> --indent) & subcommand version.
+    var sg_cmd: libargs::Command = libargs::cmd_new("sg")
+    .with_version("1.0.0")
+    .arg(libargs::option("indent").value_type(libargs::ValueType::Int))
+    .subcommand(libargs::cmd_new("sub").with_version("2.3.4").alias("s"))
+    .subcommand(libargs::cmd_new("secret").hidden(true));
+    var a_s1: vec[str] = { "-H" };
+    var a_s2: vec[str] = { "-v" };
+    var a_s3: vec[str] = { "-indnt" };
+    var a_s4: vec[str] = { "secre" };
+    var a_sv: vec[str] = { "s", "-V" };
+    var a_heq: vec[str] = { "--help=foo" };
+    var a_veq: vec[str] = { "sub", "--version=bar" };
+    bad = bad + expect_true("single-dash tips (-H/-v/-indnt), hidden subcmd skipped, subcmd alias & version, --help=/--version= rejected",
+        outcome_err_suggestion([bor]libargs::parse_argv([bor]sg_cmd, [bor]a_s1, [bor]empty_env)) == "-h"
+        and outcome_err_suggestion([bor]libargs::parse_argv([bor]sg_cmd, [bor]a_s2, [bor]empty_env)) == "-V"
+        and outcome_err_suggestion([bor]libargs::parse_argv([bor]sg_cmd, [bor]a_s3, [bor]empty_env)) == "--indent"
+        and outcome_err_suggestion([bor]libargs::parse_argv([bor]sg_cmd, [bor]a_s4, [bor]empty_env)) == ""
+        and outcome_version_text([bor]libargs::parse_argv([bor]sg_cmd, [bor]a_sv, [bor]empty_env)) == "sg sub 2.3.4"
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]sg_cmd, [bor]a_heq, [bor]empty_env), libargs::ArgErrorKind::InvalidValue)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]sg_cmd, [bor]a_veq, [bor]empty_env), libargs::ArgErrorKind::InvalidValue));
+
+    // 5. Flag default_val("false") present == false + repeated Bool option last-wins.
+    var fl_cmd: libargs::Command = libargs::cmd_new("fl")
+    .arg(libargs::flag("opt-a").default_val("false"))
+    .arg(libargs::flag("needs-a").requires("opt-a"))
+    .arg(libargs::option("toggle").value_type(libargs::ValueType::Bool).multiple(true));
+    var a_req_fail: vec[str] = { "--needs-a" };
+    var a_tog_f: vec[str] = { "--toggle", "true", "--toggle", "false" };
+    var a_tog_t: vec[str] = { "--toggle", "false", "--toggle", "true" };
+    var[mut] ok_tog: bol = false;
+    when (libargs::parse_argv([bor]fl_cmd, [bor]a_tog_f, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m1)) {
+            when (libargs::parse_argv([bor]fl_cmd, [bor]a_tog_t, [bor]empty_env)) {
+                is(libargs::ParseOutcome::Ok(m2)) {
+                    ok_tog = (not m1.is_present("opt-a")) and (not m1.get_bool("toggle")) and m2.get_bool("toggle");
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("Flag default_val('false') has present==false and repeated Bool option is last-wins",
+        ok_tog and outcome_err_kind_is([bor]libargs::parse_argv([bor]fl_cmd, [bor]a_req_fail, [bor]empty_env), libargs::ArgErrorKind::MissingDependency));
+
+    // 6. 3-level global propagation across intermediate local non-global shadowing.
+    var g3: libargs::Command = libargs::cmd_new("root")
+    .arg(libargs::flag("debug").short("d").global(true))
+    .subcommand(libargs::cmd_new("mid")
+        .arg(libargs::flag("debug").short("d"))
+        .subcommand(libargs::cmd_new("leaf")));
+    var a_g3: vec[str] = { "-d", "mid", "leaf" };
+    var[mut] ok_g3: bol = false;
+    when (libargs::parse_argv([bor]g3, [bor]a_g3, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(mr)) {
+            when (mr.subcommand_matches()) {
+                on (mm) {
+                    when (mm.subcommand_matches()) {
+                        on (ml) {
+                            ok_g3 = mr.get_bool("debug") and (not mm.get_bool("debug")) and ml.get_bool("debug");
+                        }
+                        * { }
+                    };
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("3-level global propagates root <-> leaf across mid non-global shadowing", ok_g3);
+
+    // 7. trailing_var_arg unknown flag stops option parsing immediately (no --help leak).
+    var tr_cmd: libargs::Command = libargs::cmd_new("tr")
+    .trailing_var_arg(true)
+    .arg(libargs::positional("head"))
+    .arg(libargs::positional("rest").multiple(true));
+    var a_tr_leak: vec[str] = { "cmd", "-z", "--help", "-V" };
+    var[mut] ok_tr_leak: bol = false;
+    when (libargs::parse_argv([bor]tr_cmd, [bor]a_tr_leak, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var rt: vec[str] = m.raw_trailing();
+            var rs: vec[str] = m.get_many("rest");
+            ok_tr_leak = .len(rt) == 3 and rt[0] == "-z" and rt[1] == "--help" and rt[2] == "-V"
+            and .len(rs) == 3 and rs[1] == "--help";
+        }
+        * { }
+    };
+    bad = bad + expect_true("trailing_var_arg unknown flag captures rest verbatim without --help leak", ok_tr_leak);
+
+    // 8. Error diagnostics: InvalidChoice lists choices, MissingRequired lists all, labels used in Conflict/Group.
+    var diag_cmd: libargs::Command = libargs::cmd_new("diag")
+    .arg(libargs::option("a").required(true))
+    .arg(libargs::option("b").required(true))
+    .arg(libargs::option("fmt").possible_values({ "json", "toml" }))
+    .arg(libargs::flag("write").conflicts_with("check"))
+    .arg(libargs::flag("check"))
+    .arg_group(libargs::group_new("mode").args({ "write", "check" }).required(true));
+    var d_miss: str = outcome_err_detail([bor]libargs::parse_argv([bor]diag_cmd, [bor]empty_argv, [bor]empty_env));
+    var a_d_ch: vec[str] = { "--a", "1", "--b", "2", "--write", "--fmt", "xml" };
+    var d_ch: str = outcome_err_detail([bor]libargs::parse_argv([bor]diag_cmd, [bor]a_d_ch, [bor]empty_env));
+    var a_d_cf: vec[str] = { "--a", "1", "--b", "2", "--write", "--check" };
+    var d_cf: str = outcome_err_detail([bor]libargs::parse_argv([bor]diag_cmd, [bor]a_d_cf, [bor]empty_env));
+    var a_d_mr: vec[str] = { "--write" };
+    var d_mr: str = outcome_err_detail([bor]libargs::parse_argv([bor]diag_cmd, [bor]a_d_mr, [bor]empty_env));
+    bad = bad + expect_true("error details list possible values, all missing requireds, and formatted arg labels",
+        std::strn::contains(d_miss, "--write") and std::strn::contains(d_miss, "--check")
+        and std::strn::contains(d_ch, "[possible values: json, toml]")
+        and std::strn::contains(d_cf, "'--write'") and std::strn::contains(d_cf, "'--check'")
+        and std::strn::contains(d_mr, "--a") and std::strn::contains(d_mr, "--b"));
+
+    // 9. Interleaved events + indices_of, default_missing_value, overrides_with, arg_required_else_help, help -h.
+    var vb: libargs::Command = libargs::cmd_new("vb")
+    .arg_required_else_help(true)
+    .arg(libargs::flag("unshare-all").env("VB_UNSHARE"))
+    .arg(libargs::flag("share-net").overrides_with("unshare-all"))
+    .arg(libargs::option("color").possible_values({ "auto", "always", "never" }).default_missing_value("always"))
+    .arg(libargs::option("bind").num_args(2, 2).multiple(true))
+    .arg(libargs::option("ro-bind").num_args(2, 2).multiple(true))
+    .arg(libargs::flag("repl").alias("r").alias("interactive"))
+    .subcommand(libargs::cmd_new("info").about("Info subcmd"));
+
+    var det_empty: libargs::DetailedParse = libargs::parse_argv_detailed([bor]vb, [bor]empty_argv, [bor]empty_env);
+    var a_vb: vec[str] = { "--bind", "/a", "/b", "--ro-bind", "/c", "/d", "--bind", "/e", "/f", "--color", "-r", "--unshare-all", "--share-net" };
+    var env_vb: vec[libargs::EnvPair] = { { key = "VB_UNSHARE", val = "1" } };
+    var[mut] ok_vb: bol = false;
+    when (libargs::parse_argv([bor]vb, [bor]a_vb, [bor]env_vb)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var evs: vec[libargs::ParsedEvent] = m.events();
+            var b_idx: vec[int] = m.indices_of("bind");
+            var r_idx: vec[int] = m.indices_of("ro-bind");
+            ok_vb = .len(evs) >= 6
+            and evs[0].arg_id == "bind" and evs[0].argv_index == 0
+            and evs[1].arg_id == "ro-bind" and evs[1].argv_index == 3
+            and evs[2].arg_id == "bind" and evs[2].argv_index == 6
+            and .len(b_idx) == 2 and b_idx[0] == 0 and b_idx[1] == 6
+            and .len(r_idx) == 1 and r_idx[0] == 3
+            and m.get_str_or("color", "") == "always"
+            and m.get_bool("repl")
+            and m.get_bool("share-net")
+            and (not m.is_present("unshare-all"));
+        }
+        * { }
+    };
+    var a_help_h: vec[str] = { "help", "-h" };
+    var a_help_l: vec[str] = { "help", "info", "--help" };
+    var det_hh: libargs::DetailedParse = libargs::parse_argv_detailed([bor]vb, [bor]a_help_h, [bor]empty_env);
+    var det_hl: libargs::DetailedParse = libargs::parse_argv_detailed([bor]vb, [bor]a_help_l, [bor]empty_env);
+    bad = bad + expect_true("events/indices_of ordering, default_missing_value, overrides_with, arg_required_else_help, help -h/--help",
+        ok_vb
+        and std::strn::contains(outcome_help_text([bor]det_empty.outcome), "Usage: vb")
+        and (not det_empty.help_long)
+        and std::strn::contains(outcome_help_text([bor]det_hh.outcome), "Usage: vb")
+        and (not det_hh.help_long)
+        and std::strn::contains(outcome_help_text([bor]det_hl.outcome), "Usage: vb info")
+        and det_hl.help_long);
+
+    return bad;
+};

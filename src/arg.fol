@@ -29,10 +29,13 @@ fun arg_base(id: str, kind: ArgKind, long_name: str, value_name: str, vt: ValueT
         required = false,
         has_default = false,
         default_value = "",
+        has_default_missing = false,
+        default_missing_val = "",
         env_var = "",
         multiple = false,
         negatable = false,
         value_type = vt,
+        value_hint = ValueHint::Unknown,
         has_int_range = false,
         int_min = 0,
         int_max = 0,
@@ -45,9 +48,11 @@ fun arg_base(id: str, kind: ArgKind, long_name: str, value_name: str, vt: ValueT
         allow_hyphen_values = false,
         min_args = min_n,
         max_args = max_n,
+        has_explicit_num_args = false,
         value_delimiter = "",
         conflicts_with = {},
         requires = {},
+        overrides_with = {},
     };
 };
 
@@ -114,6 +119,13 @@ fun[exp] (Arg)default_val(val: str): Arg = {
     return a;
 };
 
+fun[exp] (Arg)default_missing_value(val: str): Arg = {
+    var[mut] a: Arg = self;
+    a.has_default_missing = true;
+    a.default_missing_val = val;
+    return a;
+};
+
 fun[exp] (Arg)env(var_name: str): Arg = {
     var[mut] a: Arg = self;
     a.env_var = var_name;
@@ -167,6 +179,12 @@ fun[exp] (Arg)value_type(vt: ValueType): Arg = {
     return a;
 };
 
+fun[exp] (Arg)value_hint(vh: ValueHint): Arg = {
+    var[mut] a: Arg = self;
+    a.value_hint = vh;
+    return a;
+};
+
 fun[exp] (Arg)int_range(lo: int, hi: int): Arg = {
     var[mut] a: Arg = self;
     a.has_int_range = true;
@@ -215,10 +233,17 @@ fun[exp] (Arg)requires(other_id: str): Arg = {
     return a;
 };
 
+fun[exp] (Arg)overrides_with(other_id: str): Arg = {
+    var[mut] a: Arg = self;
+    a.overrides_with.push(other_id);
+    return a;
+};
+
 fun[exp] (Arg)num_args(min_n: int, max_n: int): Arg = {
     var[mut] a: Arg = self;
     a.min_args = min_n;
     a.max_args = max_n;
+    a.has_explicit_num_args = true;
     return a;
 };
 

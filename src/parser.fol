@@ -1,10 +1,4 @@
-// Pure POSIX/GNU argv parser with subcommand dispatch, globals, env/defaults, and constraints.
-
-typ DetailedParse: rec = {
-    outcome: ParseOutcome,
-    help_cmd_id: int,
-    help_long: bol,
-};
+// Pure POSIX/GNU argv parser with subcommand dispatch, globals, env/defaults, events, and constraints.
 
 fun detailed_plain(o: ParseOutcome): DetailedParse = {
     return { outcome = o, help_cmd_id = 0, help_long = false };
@@ -59,6 +53,7 @@ fun empty_parsed_arg(id: str): ParsedArg = {
         bool_val = false,
         values = {},
         group_sizes = {},
+        indices = {},
         source = ValueSource::Missing,
     };
 };
@@ -76,6 +71,7 @@ fun init_match_frame(cmd[bor]: Command, cmd_id: int): MatchFrame = {
         cmd_id = cmd_id,
         name = cmd.nodes[cmd_id].name,
         args = pargs,
+        events = {},
         raw_trailing = {},
         external_name = "",
         external_args = {},
@@ -101,6 +97,16 @@ fun arg_label(a[bor]: Arg): str = {
     if (.len(a.long_name) > 0) { return "--" + a.long_name; };
     if (.len(a.short_name) > 0) { return "-" + a.short_name; };
     return a.id;
+};
+
+fun label_for_id(eff[bor]: vec[Arg], id: str): str = {
+    var n: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (eff[i].id == id) { return arg_label([bor]eff[i]); };
+        i = i + 1;
+    };
+    return id;
 };
 
 fun find_long_arg(eff[bor]: vec[Arg], name: str): int = {
@@ -182,6 +188,12 @@ fun can_consume_value(a[bor]: Arg, node[bor]: CommandNode, tok: str): bol = {
     return false;
 };
 
+fun is_subcmd_or_auto_help(cmd[bor]: Command, cmd_id: int, tok: str): bol = {
+    if (cmd_find_child(cmd, cmd_id, tok) >= 0) { return true; };
+    if (tok == "help" and .len(cmd.nodes[cmd_id].child_ids) > 0) { return true; };
+    return false;
+};
+
 fun expand_delimited(tokens[bor]: vec[str], delim: str): vec[str] = {
     if (.len(delim) == 0) { return tokens; };
     var[mut] out: vec[str] = {};
@@ -198,6 +210,10 @@ fun expand_delimited(tokens[bor]: vec[str], delim: str): vec[str] = {
         i = i + 1;
     };
     return out;
+};
+
+fun expanded_value_count(tokens[bor]: vec[str], delim: str): int = {
+    return .len(expand_delimited(tokens, delim));
 };
 
 // Validate a single typed token against ValueType, numeric ranges, and possible_values.
@@ -243,7 +259,9 @@ fun validate_single_value(cmd[bor]: Command, cmd_id: int, a[bor]: Arg, val: str)
     };
     if (not check_possible_value(a, val)) {
         var tip: str = opt_str_or_empty(suggest_value(a, val));
-        return make_arg_error(ArgErrorKind::InvalidChoice, cmd, cmd_id, lbl, "invalid value '" + val + "' for '" + lbl + "'", tip);
+        var choices: str = std::strn::join(a.possible_values, ", ");
+        var detail: str = "invalid value '" + val + "' for '" + lbl + "' [possible values: " + choices + "]";
+        return make_arg_error(ArgErrorKind::InvalidChoice, cmd, cmd_id, lbl, detail, tip);
     };
     return nil;
 };
@@ -258,7 +276,7 @@ typ FramesRes: ent = {
     con Err: ArgError;
 };
 
-// Validate, expand, and record raw tokens into a ParsedArg slot.
+// Validate, expand, and record raw tokens into a ParsedArg slot, enforcing arity bounds.
 fun record_values(
     cmd[bor]: Command,
     cmd_id: int,
@@ -266,13 +284,20 @@ fun record_values(
     pa_in: ParsedArg,
     raw_tokens[bor]: vec[str],
     src: ValueSource,
+    argv_idx: int,
 ): RecordRes = {
     var[mut] pa: ParsedArg = pa_in;
     var expanded: vec[str] = expand_delimited(raw_tokens, a.value_delimiter);
     var en: int = .len(expanded);
     var k_pos: ArgKind = ArgKind::Positional;
     var is_pos: bol = arg_kind_eq([bor]a.kind, [bor]k_pos);
-    if (not is_pos and not a.multiple and a.max_args >= 0 and en > a.max_args) {
+    var s_cli: ValueSource = ValueSource::Cli;
+    var allow_delim_expand: bol = a.multiple and .len(a.value_delimiter) > 0 and not a.has_explicit_num_args;
+    if (not is_pos and not allow_delim_expand and a.max_args >= 0 and en > a.max_args) {
+        var lbl: str = arg_label(a);
+        return RecordRes::Err(make_arg_error(ArgErrorKind::TooManyValues, cmd, cmd_id, lbl, "too many values for '" + lbl + "'", ""));
+    };
+    if (is_pos and a.max_args >= 0 and (.len(pa.values) + en) > a.max_args) {
         var lbl: str = arg_label(a);
         return RecordRes::Err(make_arg_error(ArgErrorKind::TooManyValues, cmd, cmd_id, lbl, "too many values for '" + lbl + "'", ""));
     };
@@ -299,6 +324,9 @@ fun record_values(
     pa.present = true;
     pa.occurrences = pa.occurrences + 1;
     pa.source = src;
+    if (value_source_eq([bor]src, [bor]s_cli) and argv_idx >= 0) {
+        pa.indices.push(argv_idx);
+    };
     var vt_bool: ValueType = ValueType::Bool;
     if (value_type_eq([bor]a.value_type, [bor]vt_bool) and en > 0) {
         when (parse_bool_strict(expanded[en - 1])) {
@@ -307,6 +335,36 @@ fun record_values(
         };
     };
     return RecordRes::Ok(pa);
+};
+
+fun apply_overrides(frame_in: MatchFrame, a[bor]: Arg): MatchFrame = {
+    var[mut] frame: MatchFrame = frame_in;
+    var ovn: int = .len(a.overrides_with);
+    var[mut] k: int = 0;
+    while (k < ovn) {
+        var oid: str = a.overrides_with[k];
+        var oidx: int = frame_find_arg([bor]frame, oid);
+        if (oidx >= 0) {
+            frame.args[oidx] = empty_parsed_arg(oid);
+        };
+        k = k + 1;
+    };
+    return frame;
+};
+
+fun is_overridden_by_cli(frame[bor]: MatchFrame, eff[bor]: vec[Arg], target_id: str): bol = {
+    var s_cli: ValueSource = ValueSource::Cli;
+    var n: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var a: Arg = eff[i];
+        var fidx: int = frame_find_arg(frame, a.id);
+        if (fidx >= 0 and frame.args[fidx].present and value_source_eq([bor]frame.args[fidx].source, [bor]s_cli)) {
+            if (str_vec_contains([bor]a.overrides_with, target_id)) { return true; };
+        };
+        i = i + 1;
+    };
+    return false;
 };
 
 fun lookup_env(env[bor]: vec[EnvPair], key: str): opt[str] = {
@@ -344,7 +402,7 @@ fun next_pos_allows_hyphen(eff[bor]: vec[Arg], pos_idxs[bor]: vec[int], pos_curs
     return eff[pos_idxs[pos_cursor]].allow_hyphen_values;
 };
 
-// Propagate global CLI values top-down and mirror resolved global values bottom-up.
+// Propagate global CLI values across all non-shadowed frames (handles 3+ levels with mid shadowing).
 fun propagate_globals(cmd[bor]: Command, frames_in: vec[MatchFrame]): vec[MatchFrame] = {
     var[mut] frames: vec[MatchFrame] = frames_in;
     var fn_cnt: int = .len(frames);
@@ -352,67 +410,90 @@ fun propagate_globals(cmd[bor]: Command, frames_in: vec[MatchFrame]): vec[MatchF
     var s_cli: ValueSource = ValueSource::Cli;
     var k_cnt: ArgKind = ArgKind::Count;
 
+    var[mut] global_ids: vec[str] = {};
+    var[mut] global_specs: vec[Arg] = {};
     var[mut] f: int = 0;
-    while (f + 1 < fn_cnt) {
-        var peff: vec[Arg] = cmd_effective_args(cmd, frames[f].cmd_id);
-        var ceff: vec[Arg] = cmd_effective_args(cmd, frames[f + 1].cmd_id);
-        var pn: int = .len(peff);
+    while (f < fn_cnt) {
+        var eff: vec[Arg] = cmd_effective_args(cmd, frames[f].cmd_id);
         var[mut] ai: int = 0;
-        while (ai < pn) {
-            var a: Arg = peff[ai];
-            if (a.global and arg_is_global([bor]ceff, a.id)) {
-                var pidx: int = frame_find_arg([bor]frames[f], a.id);
-                var cidx: int = frame_find_arg([bor]frames[f + 1], a.id);
-                if (pidx >= 0 and cidx >= 0 and value_source_eq([bor]frames[f].args[pidx].source, [bor]s_cli)) {
-                    var p_pa: ParsedArg = frames[f].args[pidx];
-                    var c_pa: ParsedArg = frames[f + 1].args[cidx];
-                    if (not value_source_eq([bor]c_pa.source, [bor]s_cli)) {
-                        frames[f + 1].args[cidx] = p_pa;
-                    } else if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
-                        frames[f + 1].args[cidx].occurrences = p_pa.occurrences + c_pa.occurrences;
-                        frames[f + 1].args[cidx].bool_val = frames[f + 1].args[cidx].occurrences > 0;
-                    } else if (a.multiple) {
-                        var[mut] merged_v: vec[str] = p_pa.values;
-                        var[mut] vi: int = 0;
-                        while (vi < .len(c_pa.values)) {
-                            merged_v.push(c_pa.values[vi]);
-                            vi = vi + 1;
-                        };
-                        var[mut] merged_g: vec[int] = p_pa.group_sizes;
-                        var[mut] gi: int = 0;
-                        while (gi < .len(c_pa.group_sizes)) {
-                            merged_g.push(c_pa.group_sizes[gi]);
-                            gi = gi + 1;
-                        };
-                        frames[f + 1].args[cidx].values = merged_v;
-                        frames[f + 1].args[cidx].group_sizes = merged_g;
-                        frames[f + 1].args[cidx].occurrences = p_pa.occurrences + c_pa.occurrences;
-                    };
-                };
+        while (ai < .len(eff)) {
+            if (eff[ai].global and not str_vec_contains([bor]global_ids, eff[ai].id)) {
+                global_ids.push(eff[ai].id);
+                global_specs.push(eff[ai]);
             };
             ai = ai + 1;
         };
         f = f + 1;
     };
 
-    f = fn_cnt - 1;
-    while (f > 0) {
-        var ceff: vec[Arg] = cmd_effective_args(cmd, frames[f].cmd_id);
-        var peff: vec[Arg] = cmd_effective_args(cmd, frames[f - 1].cmd_id);
-        var cn: int = .len(ceff);
-        var[mut] ai: int = 0;
-        while (ai < cn) {
-            var a: Arg = ceff[ai];
-            if (a.global and arg_is_global([bor]peff, a.id)) {
-                var cidx: int = frame_find_arg([bor]frames[f], a.id);
-                var pidx: int = frame_find_arg([bor]frames[f - 1], a.id);
-                if (cidx >= 0 and pidx >= 0 and value_source_eq([bor]frames[f].args[cidx].source, [bor]s_cli)) {
-                    frames[f - 1].args[pidx] = frames[f].args[cidx];
+    var gn: int = .len(global_ids);
+    var[mut] gi: int = 0;
+    while (gi < gn) {
+        var gid: str = global_ids[gi];
+        var gspec: Arg = global_specs[gi];
+        var[mut] part_frames: vec[int] = {};
+        f = 0;
+        while (f < fn_cnt) {
+            var eff: vec[Arg] = cmd_effective_args(cmd, frames[f].cmd_id);
+            if (arg_is_global([bor]eff, gid)) { part_frames.push(f); };
+            f = f + 1;
+        };
+
+        var pn: int = .len(part_frames);
+        if (pn > 1) {
+            var[mut] has_any_cli: bol = false;
+            var[mut] merged: ParsedArg = empty_parsed_arg(gid);
+            var[mut] pi: int = 0;
+            while (pi < pn) {
+                var fi: int = part_frames[pi];
+                var aidx: int = frame_find_arg([bor]frames[fi], gid);
+                if (aidx >= 0 and value_source_eq([bor]frames[fi].args[aidx].source, [bor]s_cli)) {
+                    var cur: ParsedArg = frames[fi].args[aidx];
+                    if (not has_any_cli) {
+                        merged = cur;
+                        has_any_cli = true;
+                    } else if (arg_kind_eq([bor]gspec.kind, [bor]k_cnt)) {
+                        merged.occurrences = merged.occurrences + cur.occurrences;
+                        merged.bool_val = merged.occurrences > 0;
+                        var[mut] ii: int = 0;
+                        while (ii < .len(cur.indices)) {
+                            merged.indices.push(cur.indices[ii]);
+                            ii = ii + 1;
+                        };
+                    } else if (gspec.multiple) {
+                        var[mut] vi: int = 0;
+                        while (vi < .len(cur.values)) {
+                            merged.values.push(cur.values[vi]);
+                            vi = vi + 1;
+                        };
+                        var[mut] gsi: int = 0;
+                        while (gsi < .len(cur.group_sizes)) {
+                            merged.group_sizes.push(cur.group_sizes[gsi]);
+                            gsi = gsi + 1;
+                        };
+                        var[mut] ii: int = 0;
+                        while (ii < .len(cur.indices)) {
+                            merged.indices.push(cur.indices[ii]);
+                            ii = ii + 1;
+                        };
+                        merged.occurrences = merged.occurrences + cur.occurrences;
+                    } else {
+                        merged = cur;
+                    };
+                };
+                pi = pi + 1;
+            };
+            if (has_any_cli) {
+                pi = 0;
+                while (pi < pn) {
+                    var fi: int = part_frames[pi];
+                    var aidx: int = frame_find_arg([bor]frames[fi], gid);
+                    if (aidx >= 0) { frames[fi].args[aidx] = merged; };
+                    pi = pi + 1;
                 };
             };
-            ai = ai + 1;
         };
-        f = f - 1;
+        gi = gi + 1;
     };
     return frames;
 };
@@ -434,7 +515,7 @@ fun apply_env_and_defaults(cmd[bor]: Command, frames_in: vec[MatchFrame], env[bo
         while (ai < en) {
             var a: Arg = eff[ai];
             var fidx: int = frame_find_arg([bor]frames[f], a.id);
-            if (fidx >= 0 and not value_source_eq([bor]frames[f].args[fidx].source, [bor]s_cli)) {
+            if (fidx >= 0 and not value_source_eq([bor]frames[f].args[fidx].source, [bor]s_cli) and not is_overridden_by_cli([bor]frames[f], [bor]eff, a.id)) {
                 var[mut] filled_env: bol = false;
                 if (.len(a.env_var) > 0) {
                     when (lookup_env(env, a.env_var)) {
@@ -467,7 +548,7 @@ fun apply_env_and_defaults(cmd[bor]: Command, frames_in: vec[MatchFrame], env[bo
                                             };
                                             frames[f].args[fidx].occurrences = iv;
                                             frames[f].args[fidx].bool_val = iv > 0;
-                                            frames[f].args[fidx].present = true;
+                                            frames[f].args[fidx].present = iv > 0;
                                             frames[f].args[fidx].source = ValueSource::Env;
                                             filled_env = true;
                                         }
@@ -479,7 +560,7 @@ fun apply_env_and_defaults(cmd[bor]: Command, frames_in: vec[MatchFrame], env[bo
                                 };
                             } else if (.len(ev) > 0) {
                                 var toks: vec[str] = { ev };
-                                var rres: RecordRes = record_values(cmd, cid, [bor]a, frames[f].args[fidx], [bor]toks, ValueSource::Env);
+                                var rres: RecordRes = record_values(cmd, cid, [bor]a, frames[f].args[fidx], [bor]toks, ValueSource::Env, 0 - 1);
                                 when (rres) {
                                     is(RecordRes::Ok(upd)) {
                                         frames[f].args[fidx] = upd;
@@ -501,7 +582,7 @@ fun apply_env_and_defaults(cmd[bor]: Command, frames_in: vec[MatchFrame], env[bo
                             * { }
                         };
                         frames[f].args[fidx].bool_val = bv;
-                        frames[f].args[fidx].present = true;
+                        frames[f].args[fidx].present = bv;
                         frames[f].args[fidx].source = ValueSource::Default;
                     } else if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
                         var[mut] iv: int = 0;
@@ -511,11 +592,11 @@ fun apply_env_and_defaults(cmd[bor]: Command, frames_in: vec[MatchFrame], env[bo
                         };
                         frames[f].args[fidx].occurrences = iv;
                         frames[f].args[fidx].bool_val = iv > 0;
-                        frames[f].args[fidx].present = true;
+                        frames[f].args[fidx].present = iv > 0;
                         frames[f].args[fidx].source = ValueSource::Default;
                     } else {
                         var toks: vec[str] = { a.default_value };
-                        var rres: RecordRes = record_values(cmd, cid, [bor]a, frames[f].args[fidx], [bor]toks, ValueSource::Default);
+                        var rres: RecordRes = record_values(cmd, cid, [bor]a, frames[f].args[fidx], [bor]toks, ValueSource::Default, 0 - 1);
                         when (rres) {
                             is(RecordRes::Ok(upd)) { frames[f].args[fidx] = upd; }
                             is(RecordRes::Err(err)) { return FramesRes::Err(err); }
@@ -563,7 +644,8 @@ fun validate_constraints(cmd[bor]: Command, frames[bor]: vec[MatchFrame]): opt[A
                     var tidx: int = frame_find_arg([bor]frames[f], tid);
                     if (tidx >= 0 and is_active_explicit([bor]frames[f].args[tidx])) {
                         var lbl_a: str = arg_label([bor]a);
-                        var msg: str = "the argument '" + lbl_a + "' cannot be used with '" + tid + "'";
+                        var lbl_t: str = label_for_id([bor]eff, tid);
+                        var msg: str = "the argument '" + lbl_a + "' cannot be used with '" + lbl_t + "'";
                         return make_arg_error(ArgErrorKind::Conflict, cmd, cid, lbl_a, msg, "");
                     };
                     cfi = cfi + 1;
@@ -585,7 +667,8 @@ fun validate_constraints(cmd[bor]: Command, frames[bor]: vec[MatchFrame]): opt[A
                     var tidx: int = frame_find_arg([bor]frames[f], tid);
                     if (tidx < 0 or not frames[f].args[tidx].present) {
                         var lbl_a: str = arg_label([bor]a);
-                        var msg: str = "the argument '" + lbl_a + "' requires '" + tid + "'";
+                        var lbl_t: str = label_for_id([bor]eff, tid);
+                        var msg: str = "the argument '" + lbl_a + "' requires '" + lbl_t + "'";
                         return make_arg_error(ArgErrorKind::MissingDependency, cmd, cid, lbl_a, msg, "");
                     };
                     rqi = rqi + 1;
@@ -594,7 +677,7 @@ fun validate_constraints(cmd[bor]: Command, frames[bor]: vec[MatchFrame]): opt[A
             ai = ai + 1;
         };
 
-        // 3. ArgGroup mutual exclusion and required-group checks.
+        // 3. ArgGroup mutual exclusion and required-group checks (deduplicated members).
         var gn: int = .len(node.groups);
         var[mut] gi: int = 0;
         while (gi < gn) {
@@ -603,17 +686,24 @@ fun validate_constraints(cmd[bor]: Command, frames[bor]: vec[MatchFrame]): opt[A
             var[mut] present_cnt: int = 0;
             var[mut] first_exp: str = "";
             var[mut] second_exp: str = "";
+            var[mut] seen_mids: vec[str] = {};
+            var[mut] member_lbls: vec[str] = {};
             var mn: int = .len(g.arg_ids);
             var[mut] mi: int = 0;
             while (mi < mn) {
                 var mid: str = g.arg_ids[mi];
-                var midx: int = frame_find_arg([bor]frames[f], mid);
-                if (midx >= 0) {
-                    if (frames[f].args[midx].present) { present_cnt = present_cnt + 1; };
-                    if (is_active_explicit([bor]frames[f].args[midx])) {
-                        explicit_cnt = explicit_cnt + 1;
-                        if (explicit_cnt == 1) { first_exp = mid; }
-                        else if (explicit_cnt == 2) { second_exp = mid; };
+                if (not str_vec_contains([bor]seen_mids, mid)) {
+                    seen_mids.push(mid);
+                    var mlbl: str = label_for_id([bor]eff, mid);
+                    member_lbls.push(mlbl);
+                    var midx: int = frame_find_arg([bor]frames[f], mid);
+                    if (midx >= 0) {
+                        if (frames[f].args[midx].present) { present_cnt = present_cnt + 1; };
+                        if (is_active_explicit([bor]frames[f].args[midx])) {
+                            explicit_cnt = explicit_cnt + 1;
+                            if (explicit_cnt == 1) { first_exp = mlbl; }
+                            else if (explicit_cnt == 2) { second_exp = mlbl; };
+                        };
                     };
                 };
                 mi = mi + 1;
@@ -623,28 +713,42 @@ fun validate_constraints(cmd[bor]: Command, frames[bor]: vec[MatchFrame]): opt[A
                 return make_arg_error(ArgErrorKind::GroupConflict, cmd, cid, g.id, msg, "");
             };
             if (g.required and present_cnt == 0) {
-                var msg: str = "one argument from group '" + g.id + "' is required";
+                var msg: str = "one argument from group '" + g.id + "' is required (" + std::strn::join(member_lbls, ", ") + ")";
                 return make_arg_error(ArgErrorKind::GroupRequired, cmd, cid, g.id, msg, "");
             };
             gi = gi + 1;
         };
 
-        // 4. required arguments and positional min_args.
+        // 4. required arguments (all missing listed together) and positional min_args.
+        var[mut] missing_lbls: vec[str] = {};
         ai = 0;
         while (ai < en) {
             var a: Arg = eff[ai];
             var aidx: int = frame_find_arg([bor]frames[f], a.id);
             if (aidx >= 0) {
                 if (a.required and value_source_eq([bor]frames[f].args[aidx].source, [bor]s_miss)) {
-                    var lbl_a: str = arg_label([bor]a);
-                    var msg: str = "the following required argument was not provided: " + lbl_a;
-                    return make_arg_error(ArgErrorKind::MissingRequired, cmd, cid, lbl_a, msg, "");
+                    missing_lbls.push(arg_label([bor]a));
                 };
-                if (arg_kind_eq([bor]a.kind, [bor]k_pos) and frames[f].args[aidx].present and .len(frames[f].args[aidx].values) < a.min_args) {
-                    var lbl_a: str = arg_label([bor]a);
-                    var msg: str = "too few values for '" + lbl_a + "'";
-                    return make_arg_error(ArgErrorKind::TooFewValues, cmd, cid, lbl_a, msg, "");
-                };
+            };
+            ai = ai + 1;
+        };
+        if (.len(missing_lbls) > 0) {
+            var joined: str = std::strn::join(missing_lbls, ", ");
+            var[mut] msg: str = "the following required argument was not provided: " + joined;
+            if (.len(missing_lbls) > 1) {
+                msg = "the following required arguments were not provided: " + joined;
+            };
+            return make_arg_error(ArgErrorKind::MissingRequired, cmd, cid, missing_lbls[0], msg, "");
+        };
+
+        ai = 0;
+        while (ai < en) {
+            var a: Arg = eff[ai];
+            var aidx: int = frame_find_arg([bor]frames[f], a.id);
+            if (aidx >= 0 and arg_kind_eq([bor]a.kind, [bor]k_pos) and frames[f].args[aidx].present and .len(frames[f].args[aidx].values) < a.min_args) {
+                var lbl_a: str = arg_label([bor]a);
+                var msg: str = "too few values for '" + lbl_a + "'";
+                return make_arg_error(ArgErrorKind::TooFewValues, cmd, cid, lbl_a, msg, "");
             };
             ai = ai + 1;
         };
@@ -655,7 +759,7 @@ fun validate_constraints(cmd[bor]: Command, frames[bor]: vec[MatchFrame]): opt[A
 };
 
 // Pure POSIX/GNU argv parser preserving active help target metadata for styled OS wrappers.
-fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPair]): DetailedParse = {
+fun[exp] parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPair]): DetailedParse = {
     if (.len(cmd.nodes) == 0) {
         return detailed_plain(ParseOutcome::Err({
             kind = ArgErrorKind::InvalidSpec,
@@ -688,6 +792,7 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
     while (i < argc) {
         var tok: str = argv[i];
         var node: CommandNode = cmd.nodes[active_cid];
+        var has_ver: bol = .len(node.version_text) > 0 and not node.disable_version_flag;
         var[mut] treat_as_positional: bol = after_dd or (node.stop_at_positional and seen_pos) or tok == "-";
         var[mut] handled: bol = false;
 
@@ -710,11 +815,17 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
                 attached = std::strn::sub(rest, eq_pos + 1, .len(rest) - eq_pos - 1);
             };
 
-            if (not node.disable_help_flag and name == "help" and not has_eq) {
+            if (not node.disable_help_flag and name == "help") {
+                if (has_eq) {
+                    return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--help", "flag '--help' does not accept a value", "")));
+                };
                 return detailed_help(cmd, active_cid, true);
             };
-            if (active_cid == 0 and .len(node.version_text) > 0 and not node.disable_version_flag and name == "version" and not has_eq) {
-                return detailed_plain(ParseOutcome::Version(node.name + " " + node.version_text));
+            if (has_ver and name == "version") {
+                if (has_eq) {
+                    return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--version", "flag '--version' does not accept a value", "")));
+                };
+                return detailed_plain(ParseOutcome::Version(cmd_full_path(cmd, active_cid) + " " + node.version_text));
             };
 
             var aidx: int = find_long_arg([bor]eff, name);
@@ -725,11 +836,15 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
                     if (has_eq) {
                         return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "flag '--" + name + "' does not accept a value", "")));
                     };
-                    var fidx: int = frame_find_arg([bor]frames[active_idx], eff[nidx].id);
+                    var na: Arg = eff[nidx];
+                    frames[active_idx] = apply_overrides(frames[active_idx], [bor]na);
+                    var fidx: int = frame_find_arg([bor]frames[active_idx], na.id);
                     frames[active_idx].args[fidx].present = true;
                     frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
                     frames[active_idx].args[fidx].bool_val = false;
                     frames[active_idx].args[fidx].source = ValueSource::Cli;
+                    frames[active_idx].args[fidx].indices.push(i);
+                    frames[active_idx].events.push({ arg_id = na.id, argv_index = i, values = { "false" } });
                     i = i + 1;
                     handled = true;
                 };
@@ -737,8 +852,28 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
 
             if (not handled and aidx < 0) {
                 if (node.trailing_var_arg and seen_pos) {
-                    frames[active_idx].raw_trailing.push(tok);
-                    i = i + 1;
+                    var[mut] ti: int = i;
+                    while (ti < argc) {
+                        var rem: str = argv[ti];
+                        frames[active_idx].raw_trailing.push(rem);
+                        if (pos_cursor < .len(pos_idxs)) {
+                            var pa_spec: Arg = eff[pos_idxs[pos_cursor]];
+                            if (pa_spec.multiple or pa_spec.max_args == 0 - 1) {
+                                var pfidx: int = frame_find_arg([bor]frames[active_idx], pa_spec.id);
+                                var rtoks: vec[str] = { rem };
+                                var tres: RecordRes = record_values(cmd, active_cid, [bor]pa_spec, frames[active_idx].args[pfidx], [bor]rtoks, ValueSource::Cli, ti);
+                                when (tres) {
+                                    is(RecordRes::Ok(upd)) {
+                                        frames[active_idx].args[pfidx] = upd;
+                                        frames[active_idx].events.push({ arg_id = pa_spec.id, argv_index = ti, values = { rem } });
+                                    }
+                                    is(RecordRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
+                                };
+                            };
+                        };
+                        ti = ti + 1;
+                    };
+                    i = argc;
                     handled = true;
                 } else if (node.allow_hyphen_values or next_pos_allows_hyphen([bor]eff, [bor]pos_idxs, pos_cursor)) {
                     treat_as_positional = true;
@@ -750,6 +885,7 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
 
             if (not handled and not treat_as_positional) {
                 var a: Arg = eff[aidx];
+                frames[active_idx] = apply_overrides(frames[active_idx], [bor]a);
                 var fidx: int = frame_find_arg([bor]frames[active_idx], a.id);
                 if (arg_kind_eq([bor]a.kind, [bor]k_flag)) {
                     if (has_eq) {
@@ -759,6 +895,8 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
                                 frames[active_idx].args[fidx].present = true;
                                 frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
                                 frames[active_idx].args[fidx].source = ValueSource::Cli;
+                                frames[active_idx].args[fidx].indices.push(i);
+                                frames[active_idx].events.push({ arg_id = a.id, argv_index = i, values = { attached } });
                             }
                             * {
                                 return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "invalid boolean value '" + attached + "' for '--" + name + "'", "")));
@@ -769,6 +907,8 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
                         frames[active_idx].args[fidx].present = true;
                         frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
                         frames[active_idx].args[fidx].source = ValueSource::Cli;
+                        frames[active_idx].args[fidx].indices.push(i);
+                        frames[active_idx].events.push({ arg_id = a.id, argv_index = i, values = { "true" } });
                     };
                     i = i + 1;
                     handled = true;
@@ -780,14 +920,23 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
                     frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
                     frames[active_idx].args[fidx].bool_val = true;
                     frames[active_idx].args[fidx].source = ValueSource::Cli;
+                    frames[active_idx].args[fidx].indices.push(i);
+                    frames[active_idx].events.push({ arg_id = a.id, argv_index = i, values = {} });
                     i = i + 1;
                     handled = true;
                 } else {
                     var[mut] raw_vals: vec[str] = {};
+                    var[mut] used_default_missing: bol = false;
                     if (has_eq) { raw_vals.push(attached); };
                     var[mut] next_i: int = i + 1;
-                    while (.len(raw_vals) < a.min_args) {
-                        if (next_i >= argc or not can_consume_value([bor]a, [bor]node, argv[next_i])) {
+                    while (expanded_value_count([bor]raw_vals, a.value_delimiter) < a.min_args) {
+                        var can_take: bol = next_i < argc and can_consume_value([bor]a, [bor]node, argv[next_i]);
+                        if (not can_take or (not has_eq and .len(raw_vals) == 0 and a.has_default_missing and is_subcmd_or_auto_help(cmd, active_cid, argv[next_i]))) {
+                            if (.len(raw_vals) == 0 and a.has_default_missing) {
+                                raw_vals.push(a.default_missing_val);
+                                used_default_missing = true;
+                                break;
+                            };
                             var lbl: str = arg_label([bor]a);
                             if (.len(raw_vals) == 0) {
                                 return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::MissingValue, cmd, active_cid, lbl, "a value is required for '" + lbl + "' but none was supplied", "")));
@@ -797,18 +946,22 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
                         raw_vals.push(argv[next_i]);
                         next_i = next_i + 1;
                     };
-                    if (not has_eq and (a.max_args == 0 - 1 or a.max_args > a.min_args)) {
-                        while ((a.max_args == 0 - 1 or .len(raw_vals) < a.max_args) and next_i < argc) {
+                    if (not has_eq and not used_default_missing and (a.max_args == 0 - 1 or a.max_args > a.min_args)) {
+                        while ((a.max_args == 0 - 1 or expanded_value_count([bor]raw_vals, a.value_delimiter) < a.max_args) and next_i < argc) {
                             var peek: str = argv[next_i];
                             if (not can_consume_value([bor]a, [bor]node, peek)) { break; };
-                            if (cmd_find_child(cmd, active_cid, peek) >= 0) { break; };
+                            if (is_subcmd_or_auto_help(cmd, active_cid, peek)) { break; };
                             raw_vals.push(peek);
                             next_i = next_i + 1;
                         };
                     };
-                    var rres: RecordRes = record_values(cmd, active_cid, [bor]a, frames[active_idx].args[fidx], [bor]raw_vals, ValueSource::Cli);
+                    var exp_vals: vec[str] = expand_delimited([bor]raw_vals, a.value_delimiter);
+                    var rres: RecordRes = record_values(cmd, active_cid, [bor]a, frames[active_idx].args[fidx], [bor]raw_vals, ValueSource::Cli, i);
                     when (rres) {
-                        is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
+                        is(RecordRes::Ok(upd)) {
+                            frames[active_idx].args[fidx] = upd;
+                            frames[active_idx].events.push({ arg_id = a.id, argv_index = i, values = exp_vals });
+                        }
                         is(RecordRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
                     };
                     i = next_i;
@@ -831,49 +984,90 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
             var tlen: int = .len(tok);
             var[mut] k: int = 1;
             var[mut] next_i: int = i + 1;
+            var[mut] captured_trailing: bol = false;
             while (k < tlen) {
                 var ch: str = std::strn::sub(tok, k, 1);
                 if (not node.disable_help_flag and not node.disable_help_short and ch == "h") {
                     return detailed_help(cmd, active_cid, false);
                 };
-                if (active_cid == 0 and .len(node.version_text) > 0 and not node.disable_version_flag and ch == "V") {
-                    return detailed_plain(ParseOutcome::Version(node.name + " " + node.version_text));
+                if (has_ver and ch == "V") {
+                    return detailed_plain(ParseOutcome::Version(cmd_full_path(cmd, active_cid) + " " + node.version_text));
                 };
                 var aidx: int = find_short_arg([bor]eff, ch);
                 if (aidx < 0) {
                     if (k == 1 and node.trailing_var_arg and seen_pos) {
-                        frames[active_idx].raw_trailing.push(tok);
+                        var[mut] ti: int = i;
+                        while (ti < argc) {
+                            var rem: str = argv[ti];
+                            frames[active_idx].raw_trailing.push(rem);
+                            if (pos_cursor < .len(pos_idxs)) {
+                                var pa_spec: Arg = eff[pos_idxs[pos_cursor]];
+                                if (pa_spec.multiple or pa_spec.max_args == 0 - 1) {
+                                    var pfidx: int = frame_find_arg([bor]frames[active_idx], pa_spec.id);
+                                    var rtoks: vec[str] = { rem };
+                                    var tres: RecordRes = record_values(cmd, active_cid, [bor]pa_spec, frames[active_idx].args[pfidx], [bor]rtoks, ValueSource::Cli, ti);
+                                    when (tres) {
+                                        is(RecordRes::Ok(upd)) {
+                                            frames[active_idx].args[pfidx] = upd;
+                                            frames[active_idx].events.push({ arg_id = pa_spec.id, argv_index = ti, values = { rem } });
+                                        }
+                                        is(RecordRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
+                                    };
+                                };
+                            };
+                            ti = ti + 1;
+                        };
+                        next_i = argc;
+                        captured_trailing = true;
                         break;
                     };
                     if (k == 1 and (node.allow_hyphen_values or next_pos_allows_hyphen([bor]eff, [bor]pos_idxs, pos_cursor))) {
                         treat_as_positional = true;
                         break;
                     };
-                    return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownArgument, cmd, active_cid, "-" + ch, "unexpected argument '-" + ch + "' found", "")));
+                    var[mut] tip: str = "";
+                    var[mut] subj: str = "-" + ch;
+                    if (k == 1) {
+                        tip = opt_str_or_empty(suggest_flag(cmd, active_cid, tok));
+                        if (.len(tip) > 2 and std::strn::starts_with(tip, "--")) { subj = tok; };
+                    };
+                    return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownArgument, cmd, active_cid, subj, "unexpected argument '" + subj + "' found", tip)));
                 };
                 var a: Arg = eff[aidx];
+                frames[active_idx] = apply_overrides(frames[active_idx], [bor]a);
                 var fidx: int = frame_find_arg([bor]frames[active_idx], a.id);
                 if (arg_kind_eq([bor]a.kind, [bor]k_flag)) {
                     frames[active_idx].args[fidx].bool_val = true;
                     frames[active_idx].args[fidx].present = true;
                     frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
                     frames[active_idx].args[fidx].source = ValueSource::Cli;
+                    frames[active_idx].args[fidx].indices.push(i);
+                    frames[active_idx].events.push({ arg_id = a.id, argv_index = i, values = { "true" } });
                     k = k + 1;
                 } else if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
                     frames[active_idx].args[fidx].present = true;
                     frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
                     frames[active_idx].args[fidx].bool_val = true;
                     frames[active_idx].args[fidx].source = ValueSource::Cli;
+                    frames[active_idx].args[fidx].indices.push(i);
+                    frames[active_idx].events.push({ arg_id = a.id, argv_index = i, values = {} });
                     k = k + 1;
                 } else {
                     var[mut] raw_vals: vec[str] = {};
                     var[mut] has_tail: bol = false;
+                    var[mut] used_default_missing: bol = false;
                     if (k + 1 < tlen) {
                         raw_vals.push(std::strn::sub(tok, k + 1, tlen - k - 1));
                         has_tail = true;
                     };
-                    while (.len(raw_vals) < a.min_args) {
-                        if (next_i >= argc or not can_consume_value([bor]a, [bor]node, argv[next_i])) {
+                    while (expanded_value_count([bor]raw_vals, a.value_delimiter) < a.min_args) {
+                        var can_take: bol = next_i < argc and can_consume_value([bor]a, [bor]node, argv[next_i]);
+                        if (not can_take or (not has_tail and .len(raw_vals) == 0 and a.has_default_missing and is_subcmd_or_auto_help(cmd, active_cid, argv[next_i]))) {
+                            if (.len(raw_vals) == 0 and a.has_default_missing) {
+                                raw_vals.push(a.default_missing_val);
+                                used_default_missing = true;
+                                break;
+                            };
                             var lbl: str = arg_label([bor]a);
                             if (.len(raw_vals) == 0) {
                                 return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::MissingValue, cmd, active_cid, lbl, "a value is required for '" + lbl + "' but none was supplied", "")));
@@ -883,24 +1077,28 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
                         raw_vals.push(argv[next_i]);
                         next_i = next_i + 1;
                     };
-                    if (not has_tail and (a.max_args == 0 - 1 or a.max_args > a.min_args)) {
-                        while ((a.max_args == 0 - 1 or .len(raw_vals) < a.max_args) and next_i < argc) {
+                    if (not has_tail and not used_default_missing and (a.max_args == 0 - 1 or a.max_args > a.min_args)) {
+                        while ((a.max_args == 0 - 1 or expanded_value_count([bor]raw_vals, a.value_delimiter) < a.max_args) and next_i < argc) {
                             var peek: str = argv[next_i];
                             if (not can_consume_value([bor]a, [bor]node, peek)) { break; };
-                            if (cmd_find_child(cmd, active_cid, peek) >= 0) { break; };
+                            if (is_subcmd_or_auto_help(cmd, active_cid, peek)) { break; };
                             raw_vals.push(peek);
                             next_i = next_i + 1;
                         };
                     };
-                    var rres: RecordRes = record_values(cmd, active_cid, [bor]a, frames[active_idx].args[fidx], [bor]raw_vals, ValueSource::Cli);
+                    var exp_vals: vec[str] = expand_delimited([bor]raw_vals, a.value_delimiter);
+                    var rres: RecordRes = record_values(cmd, active_cid, [bor]a, frames[active_idx].args[fidx], [bor]raw_vals, ValueSource::Cli, i);
                     when (rres) {
-                        is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
+                        is(RecordRes::Ok(upd)) {
+                            frames[active_idx].args[fidx] = upd;
+                            frames[active_idx].events.push({ arg_id = a.id, argv_index = i, values = exp_vals });
+                        }
                         is(RecordRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
                     };
                     break;
                 };
             };
-            if (not treat_as_positional) {
+            if (captured_trailing or not treat_as_positional) {
                 i = next_i;
                 handled = true;
             };
@@ -913,6 +1111,8 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
                 var[mut] hi: int = i + 1;
                 while (hi < argc) {
                     var sub_tok: str = argv[hi];
+                    if (sub_tok == "-h") { return detailed_help(cmd, target_id, false); };
+                    if (sub_tok == "--help") { return detailed_help(cmd, target_id, true); };
                     var nxt_cid: int = cmd_find_child(cmd, target_id, sub_tok);
                     if (nxt_cid < 0) {
                         var tip: str = opt_str_or_empty(suggest_subcommand(cmd, target_id, sub_tok));
@@ -941,12 +1141,17 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
         if (not handled and pos_cursor < .len(pos_idxs)) {
             var pa_idx: int = pos_idxs[pos_cursor];
             var pa_spec: Arg = eff[pa_idx];
+            frames[active_idx] = apply_overrides(frames[active_idx], [bor]pa_spec);
             var fidx: int = frame_find_arg([bor]frames[active_idx], pa_spec.id);
             var is_var: bol = pa_spec.multiple or pa_spec.max_args == 0 - 1;
             var toks: vec[str] = { tok };
-            var rres: RecordRes = record_values(cmd, active_cid, [bor]pa_spec, frames[active_idx].args[fidx], [bor]toks, ValueSource::Cli);
+            var exp_vals: vec[str] = expand_delimited([bor]toks, pa_spec.value_delimiter);
+            var rres: RecordRes = record_values(cmd, active_cid, [bor]pa_spec, frames[active_idx].args[fidx], [bor]toks, ValueSource::Cli, i);
             when (rres) {
-                is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
+                is(RecordRes::Ok(upd)) {
+                    frames[active_idx].args[fidx] = upd;
+                    frames[active_idx].events.push({ arg_id = pa_spec.id, argv_index = i, values = exp_vals });
+                }
                 is(RecordRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
             };
             seen_pos = true;
@@ -956,9 +1161,13 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
                 while (ti < argc) {
                     var rem: str = argv[ti];
                     var rem_toks: vec[str] = { rem };
-                    var tres: RecordRes = record_values(cmd, active_cid, [bor]pa_spec, frames[active_idx].args[fidx], [bor]rem_toks, ValueSource::Cli);
+                    var rem_exp: vec[str] = expand_delimited([bor]rem_toks, pa_spec.value_delimiter);
+                    var tres: RecordRes = record_values(cmd, active_cid, [bor]pa_spec, frames[active_idx].args[fidx], [bor]rem_toks, ValueSource::Cli, ti);
                     when (tres) {
-                        is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
+                        is(RecordRes::Ok(upd)) {
+                            frames[active_idx].args[fidx] = upd;
+                            frames[active_idx].events.push({ arg_id = pa_spec.id, argv_index = ti, values = rem_exp });
+                        }
                         is(RecordRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
                     };
                     frames[active_idx].raw_trailing.push(rem);
@@ -980,8 +1189,12 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
         // Overflow: trailing_var_arg, external subcommand, or error.
         if (not handled) {
             if (node.trailing_var_arg and (after_dd or seen_pos)) {
-                frames[active_idx].raw_trailing.push(tok);
-                i = i + 1;
+                var[mut] ti: int = i;
+                while (ti < argc) {
+                    frames[active_idx].raw_trailing.push(argv[ti]);
+                    ti = ti + 1;
+                };
+                i = argc;
             } else if (not after_dd and not seen_pos and node.allow_external_subcommands) {
                 frames[active_idx].external_name = tok;
                 var[mut] ei: int = i + 1;
@@ -997,6 +1210,12 @@ fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[En
                 return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::UnexpectedPositional, cmd, active_cid, tok, "unexpected argument '" + tok + "' found", "")));
             };
         };
+    };
+
+    var leaf_idx: int = .len(frames) - 1;
+    var leaf_cid: int = frames[leaf_idx].cmd_id;
+    if (cmd.nodes[leaf_cid].arg_required_else_help and .len(frames[leaf_idx].events) == 0 and .len(frames[leaf_idx].external_name) == 0 and .len(frames[leaf_idx].raw_trailing) == 0) {
+        return detailed_help(cmd, leaf_cid, false);
     };
 
     frames = propagate_globals(cmd, frames);

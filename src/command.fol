@@ -5,6 +5,8 @@ fun command_node_new(name: str): CommandNode = {
         id = 0,
         parent = 0 - 1,
         name = name,
+        aliases = {},
+        hidden = false,
         about_text = "",
         long_about_text = "",
         version_text = "",
@@ -16,6 +18,7 @@ fun command_node_new(name: str): CommandNode = {
         groups = {},
         child_ids = {},
         subcommand_required = false,
+        arg_required_else_help = false,
         allow_hyphen_values = false,
         allow_external_subcommands = false,
         trailing_var_arg = false,
@@ -32,6 +35,18 @@ fun[exp] cmd_new(name: str): Command = {
     var[mut] nodes: vec[CommandNode] = {};
     nodes.push(command_node_new(name));
     return { nodes = nodes };
+};
+
+fun[exp] (Command)alias(name: str): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].aliases.push(name);
+    return c;
+};
+
+fun[exp] (Command)hidden(enable: bol): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].hidden = enable;
+    return c;
 };
 
 fun[exp] (Command)about(text: str): Command = {
@@ -122,6 +137,12 @@ fun[exp] (Command)subcommand_required(req: bol): Command = {
     return c;
 };
 
+fun[exp] (Command)arg_required_else_help(enable: bol): Command = {
+    var[mut] c: Command = self;
+    c.nodes[0].arg_required_else_help = enable;
+    return c;
+};
+
 fun[exp] (Command)allow_hyphen_values(allow: bol): Command = {
     var[mut] c: Command = self;
     c.nodes[0].allow_hyphen_values = allow;
@@ -203,6 +224,7 @@ fun[exp] cmd_full_path(cmd[bor]: Command, cmd_id: int): str = {
     return out;
 };
 
+// Find a child subcommand by primary name or alias.
 fun[exp] cmd_find_child(cmd[bor]: Command, cmd_id: int, name: str): int = {
     var n: int = .len(cmd.nodes);
     if (cmd_id < 0 or cmd_id >= n) { return 0 - 1; };
@@ -211,8 +233,14 @@ fun[exp] cmd_find_child(cmd[bor]: Command, cmd_id: int, name: str): int = {
     var[mut] i: int = 0;
     while (i < cn) {
         var cid: int = cids[i];
-        if (cid >= 0 and cid < n and cmd.nodes[cid].name == name) {
-            return cid;
+        if (cid >= 0 and cid < n) {
+            if (cmd.nodes[cid].name == name) { return cid; };
+            var als: vec[str] = cmd.nodes[cid].aliases;
+            var[mut] k: int = 0;
+            while (k < .len(als)) {
+                if (als[k] == name) { return cid; };
+                k = k + 1;
+            };
         };
         i = i + 1;
     };

@@ -67,12 +67,14 @@ fun[exp] (Matches[bor])get_flt_or(id: str, fallback: flt): flt = {
     };
 };
 
+// Return last-wins boolean value for flags, counts, and ValueType::Bool options.
 fun[exp] (Matches[bor])get_bool(id: str): bol = {
     var idx: int = matches_find_arg(self, id);
     if (idx < 0) { return false; };
     var pa: ParsedArg = self.frames[self.cursor].args[idx];
-    if (.len(pa.values) > 0) {
-        when (parse_bool_strict(pa.values[0])) {
+    var vn: int = .len(pa.values);
+    if (vn > 0) {
+        when (parse_bool_strict(pa.values[vn - 1])) {
             on (bv) { return bv; }
             * { return pa.bool_val; }
         };
@@ -94,6 +96,21 @@ fun[exp] (Matches[bor])get_many_int(id: str): vec[int] = {
     while (i < n) {
         when (parse_int_strict(raw[i])) {
             on (iv) { out.push(iv); }
+            * { }
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] (Matches[bor])get_many_flt(id: str): vec[flt] = {
+    var raw: vec[str] = self.get_many(id);
+    var n: int = .len(raw);
+    var[mut] out: vec[flt] = {};
+    var[mut] i: int = 0;
+    while (i < n) {
+        when (parse_flt_strict(raw[i])) {
+            on (fv) { out.push(fv); }
             * { }
         };
         i = i + 1;
@@ -123,6 +140,17 @@ fun[exp] (Matches[bor])get_groups(id: str): vec[vec[str]] = {
         g = g + 1;
     };
     return groups;
+};
+
+fun[exp] (Matches[bor])indices_of(id: str): vec[int] = {
+    var idx: int = matches_find_arg(self, id);
+    if (idx < 0) { return {}; };
+    return self.frames[self.cursor].args[idx].indices;
+};
+
+fun[exp] (Matches[bor])events(): vec[ParsedEvent] = {
+    if (self.cursor < 0 or self.cursor >= .len(self.frames)) { return {}; };
+    return self.frames[self.cursor].events;
 };
 
 fun[exp] (Matches[bor])value_source(id: str): ValueSource = {

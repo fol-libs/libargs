@@ -15,6 +15,15 @@ typ[exp] ValueType: ent = {
     con Path;
 };
 
+typ[exp] ValueHint: ent = {
+    con Unknown;
+    con FilePath;
+    con DirPath;
+    con Url;
+    con CommandName;
+    con AnyPath;
+};
+
 typ[exp] ValueSource: ent = {
     con Missing;
     con Default;
@@ -71,10 +80,13 @@ typ[exp] Arg: rec = {
     required: bol,
     has_default: bol,
     default_value: str,
+    has_default_missing: bol,
+    default_missing_val: str,
     env_var: str,
     multiple: bol,
     negatable: bol,
     value_type: ValueType,
+    value_hint: ValueHint,
     has_int_range: bol,
     int_min: int,
     int_max: int,
@@ -87,9 +99,11 @@ typ[exp] Arg: rec = {
     allow_hyphen_values: bol,
     min_args: int,
     max_args: int,
+    has_explicit_num_args: bol,
     value_delimiter: str,
     conflicts_with: vec[str],
     requires: vec[str],
+    overrides_with: vec[str],
 };
 
 typ[exp] ArgGroup: rec = {
@@ -103,6 +117,8 @@ typ[exp] CommandNode: rec = {
     id: int,
     parent: int,
     name: str,
+    aliases: vec[str],
+    hidden: bol,
     about_text: str,
     long_about_text: str,
     version_text: str,
@@ -114,6 +130,7 @@ typ[exp] CommandNode: rec = {
     groups: vec[ArgGroup],
     child_ids: vec[int],
     subcommand_required: bol,
+    arg_required_else_help: bol,
     allow_hyphen_values: bol,
     allow_external_subcommands: bol,
     trailing_var_arg: bol,
@@ -129,6 +146,12 @@ typ[exp] Command: rec = {
     nodes: vec[CommandNode],
 };
 
+typ[exp] ParsedEvent: rec = {
+    arg_id: str,
+    argv_index: int,
+    values: vec[str],
+};
+
 typ[exp] ParsedArg: rec = {
     id: str,
     present: bol,
@@ -136,6 +159,7 @@ typ[exp] ParsedArg: rec = {
     bool_val: bol,
     values: vec[str],
     group_sizes: vec[int],
+    indices: vec[int],
     source: ValueSource,
 };
 
@@ -143,6 +167,7 @@ typ[exp] MatchFrame: rec = {
     cmd_id: int,
     name: str,
     args: vec[ParsedArg],
+    events: vec[ParsedEvent],
     raw_trailing: vec[str],
     external_name: str,
     external_args: vec[str],
@@ -170,6 +195,17 @@ typ[exp] ParseOutcome: ent = {
     con Err: ArgError;
 };
 
+typ[exp] DetailedParse: rec = {
+    outcome: ParseOutcome,
+    help_cmd_id: int,
+    help_long: bol,
+};
+
+typ[exp] RunOutcome: ent = {
+    con Ok: Matches;
+    con Exit: int;
+};
+
 typ[exp] HelpTheme: rec = {
     header: libcolr::Style,
     literal: libcolr::Style,
@@ -194,7 +230,7 @@ typ[exp] SpecIssue: rec = {
 
 // Enum tag helpers for comparisons across modules.
 fun arg_kind_tag(k[bor]: ArgKind): int = {
-    when(k) {
+    when (k) {
         is(ArgKind::Flag) { return 0; }
         is(ArgKind::Count) { return 1; }
         is(ArgKind::Option) { return 2; }
@@ -207,7 +243,7 @@ fun[exp] arg_kind_eq(a[bor]: ArgKind, b[bor]: ArgKind): bol = {
 };
 
 fun value_type_tag(vt[bor]: ValueType): int = {
-    when(vt) {
+    when (vt) {
         is(ValueType::Str) { return 0; }
         is(ValueType::Int) { return 1; }
         is(ValueType::Flt) { return 2; }
@@ -220,8 +256,23 @@ fun[exp] value_type_eq(a[bor]: ValueType, b[bor]: ValueType): bol = {
     return value_type_tag(a) == value_type_tag(b);
 };
 
+fun value_hint_tag(vh[bor]: ValueHint): int = {
+    when (vh) {
+        is(ValueHint::Unknown) { return 0; }
+        is(ValueHint::FilePath) { return 1; }
+        is(ValueHint::DirPath) { return 2; }
+        is(ValueHint::Url) { return 3; }
+        is(ValueHint::CommandName) { return 4; }
+        is(ValueHint::AnyPath) { return 5; }
+    };
+};
+
+fun[exp] value_hint_eq(a[bor]: ValueHint, b[bor]: ValueHint): bol = {
+    return value_hint_tag(a) == value_hint_tag(b);
+};
+
 fun value_source_tag(vs[bor]: ValueSource): int = {
-    when(vs) {
+    when (vs) {
         is(ValueSource::Missing) { return 0; }
         is(ValueSource::Default) { return 1; }
         is(ValueSource::Env) { return 2; }
@@ -234,7 +285,7 @@ fun[exp] value_source_eq(a[bor]: ValueSource, b[bor]: ValueSource): bol = {
 };
 
 fun color_mode_tag(cm[bor]: ColorMode): int = {
-    when(cm) {
+    when (cm) {
         is(ColorMode::Auto) { return 0; }
         is(ColorMode::Always) { return 1; }
         is(ColorMode::Never) { return 2; }
@@ -246,7 +297,7 @@ fun[exp] color_mode_eq(a[bor]: ColorMode, b[bor]: ColorMode): bol = {
 };
 
 fun error_kind_tag(ek[bor]: ArgErrorKind): int = {
-    when(ek) {
+    when (ek) {
         is(ArgErrorKind::UnknownArgument) { return 0; }
         is(ArgErrorKind::UnknownSubcommand) { return 1; }
         is(ArgErrorKind::MissingValue) { return 2; }
