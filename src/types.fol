@@ -1,0 +1,301 @@
+// Canonical libargs types, enums, records, and static invariant proofs.
+
+typ[exp] ArgKind: ent = {
+    con Flag;
+    con Count;
+    con Option;
+    con Positional;
+};
+
+typ[exp] ValueType: ent = {
+    con Str;
+    con Int;
+    con Flt;
+    con Bool;
+    con Path;
+};
+
+typ[exp] ValueSource: ent = {
+    con Missing;
+    con Default;
+    con Env;
+    con Cli;
+};
+
+typ[exp] ColorMode: ent = {
+    con Auto;
+    con Always;
+    con Never;
+};
+
+typ[exp] ShellKind: ent = {
+    con Bash;
+    con Zsh;
+    con Fish;
+    con Oslo;
+};
+
+typ[exp] ArgErrorKind: ent = {
+    con UnknownArgument;
+    con UnknownSubcommand;
+    con MissingValue;
+    con MissingRequired;
+    con MissingSubcommand;
+    con InvalidValue;
+    con InvalidRange;
+    con InvalidChoice;
+    con TooManyValues;
+    con TooFewValues;
+    con Conflict;
+    con MissingDependency;
+    con GroupConflict;
+    con GroupRequired;
+    con UnexpectedPositional;
+    con InvalidSpec;
+};
+
+typ[exp] EnvPair: rec = {
+    key: str,
+    val: str,
+};
+
+typ[exp] Arg: rec = {
+    id: str,
+    kind: ArgKind,
+    short_name: str,
+    long_name: str,
+    aliases: vec[str],
+    value_name: str,
+    help_text: str,
+    long_help_text: str,
+    required: bol,
+    has_default: bol,
+    default_value: str,
+    env_var: str,
+    multiple: bol,
+    negatable: bol,
+    value_type: ValueType,
+    has_int_range: bol,
+    int_min: int,
+    int_max: int,
+    has_flt_range: bol,
+    flt_min: flt,
+    flt_max: flt,
+    possible_values: vec[str],
+    global: bol,
+    hidden: bol,
+    allow_hyphen_values: bol,
+    min_args: int,
+    max_args: int,
+    value_delimiter: str,
+    conflicts_with: vec[str],
+    requires: vec[str],
+};
+
+typ[exp] ArgGroup: rec = {
+    id: str,
+    arg_ids: vec[str],
+    required: bol,
+    multiple: bol,
+};
+
+typ[exp] CommandNode: rec = {
+    id: int,
+    parent: int,
+    name: str,
+    about_text: str,
+    long_about_text: str,
+    version_text: str,
+    author_text: str,
+    usage_override: str,
+    after_help_text: str,
+    examples: vec[str],
+    args: vec[Arg],
+    groups: vec[ArgGroup],
+    child_ids: vec[int],
+    subcommand_required: bol,
+    allow_hyphen_values: bol,
+    allow_external_subcommands: bol,
+    trailing_var_arg: bol,
+    stop_at_positional: bol,
+    disable_help_flag: bol,
+    disable_help_short: bol,
+    disable_version_flag: bol,
+    help_width: int,
+    color_mode: ColorMode,
+};
+
+typ[exp] Command: rec = {
+    nodes: vec[CommandNode],
+};
+
+typ[exp] ParsedArg: rec = {
+    id: str,
+    present: bol,
+    occurrences: int,
+    bool_val: bol,
+    values: vec[str],
+    group_sizes: vec[int],
+    source: ValueSource,
+};
+
+typ[exp] MatchFrame: rec = {
+    cmd_id: int,
+    name: str,
+    args: vec[ParsedArg],
+    raw_trailing: vec[str],
+    external_name: str,
+    external_args: vec[str],
+};
+
+typ[exp] Matches: rec = {
+    frames: vec[MatchFrame],
+    cursor: int,
+};
+
+typ[exp] ArgError: rec = {
+    kind: ArgErrorKind,
+    command_id: int,
+    command_path: str,
+    subject: str,
+    detail: str,
+    suggestion: str,
+    usage_line: str,
+};
+
+typ[exp] ParseOutcome: ent = {
+    con Ok: Matches;
+    con Help: str;
+    con Version: str;
+    con Err: ArgError;
+};
+
+typ[exp] HelpTheme: rec = {
+    header: libcolr::Style,
+    literal: libcolr::Style,
+    placeholder: libcolr::Style,
+    meta: libcolr::Style,
+    error: libcolr::Style,
+    tip: libcolr::Style,
+};
+
+typ[exp] HelpConfig: rec = {
+    width: int,
+    show_hidden: bol,
+    long_mode: bol,
+    theme: HelpTheme,
+};
+
+typ[exp] SpecIssue: rec = {
+    command_path: str,
+    arg_id: str,
+    message: str,
+};
+
+// Enum tag helpers for comparisons across modules.
+fun arg_kind_tag(k[bor]: ArgKind): int = {
+    when(k) {
+        is(ArgKind::Flag) { return 0; }
+        is(ArgKind::Count) { return 1; }
+        is(ArgKind::Option) { return 2; }
+        is(ArgKind::Positional) { return 3; }
+    };
+};
+
+fun[exp] arg_kind_eq(a[bor]: ArgKind, b[bor]: ArgKind): bol = {
+    return arg_kind_tag(a) == arg_kind_tag(b);
+};
+
+fun value_type_tag(vt[bor]: ValueType): int = {
+    when(vt) {
+        is(ValueType::Str) { return 0; }
+        is(ValueType::Int) { return 1; }
+        is(ValueType::Flt) { return 2; }
+        is(ValueType::Bool) { return 3; }
+        is(ValueType::Path) { return 4; }
+    };
+};
+
+fun[exp] value_type_eq(a[bor]: ValueType, b[bor]: ValueType): bol = {
+    return value_type_tag(a) == value_type_tag(b);
+};
+
+fun value_source_tag(vs[bor]: ValueSource): int = {
+    when(vs) {
+        is(ValueSource::Missing) { return 0; }
+        is(ValueSource::Default) { return 1; }
+        is(ValueSource::Env) { return 2; }
+        is(ValueSource::Cli) { return 3; }
+    };
+};
+
+fun[exp] value_source_eq(a[bor]: ValueSource, b[bor]: ValueSource): bol = {
+    return value_source_tag(a) == value_source_tag(b);
+};
+
+fun color_mode_tag(cm[bor]: ColorMode): int = {
+    when(cm) {
+        is(ColorMode::Auto) { return 0; }
+        is(ColorMode::Always) { return 1; }
+        is(ColorMode::Never) { return 2; }
+    };
+};
+
+fun[exp] color_mode_eq(a[bor]: ColorMode, b[bor]: ColorMode): bol = {
+    return color_mode_tag(a) == color_mode_tag(b);
+};
+
+fun error_kind_tag(ek[bor]: ArgErrorKind): int = {
+    when(ek) {
+        is(ArgErrorKind::UnknownArgument) { return 0; }
+        is(ArgErrorKind::UnknownSubcommand) { return 1; }
+        is(ArgErrorKind::MissingValue) { return 2; }
+        is(ArgErrorKind::MissingRequired) { return 3; }
+        is(ArgErrorKind::MissingSubcommand) { return 4; }
+        is(ArgErrorKind::InvalidValue) { return 5; }
+        is(ArgErrorKind::InvalidRange) { return 6; }
+        is(ArgErrorKind::InvalidChoice) { return 7; }
+        is(ArgErrorKind::TooManyValues) { return 8; }
+        is(ArgErrorKind::TooFewValues) { return 9; }
+        is(ArgErrorKind::Conflict) { return 10; }
+        is(ArgErrorKind::MissingDependency) { return 11; }
+        is(ArgErrorKind::GroupConflict) { return 12; }
+        is(ArgErrorKind::GroupRequired) { return 13; }
+        is(ArgErrorKind::UnexpectedPositional) { return 14; }
+        is(ArgErrorKind::InvalidSpec) { return 15; }
+    };
+};
+
+fun[exp] error_kind_eq(a[bor]: ArgErrorKind, b[bor]: ArgErrorKind): bol = {
+    return error_kind_tag(a) == error_kind_tag(b);
+};
+
+// Valid short flag ASCII byte: alphanumeric or '?'.
+fun[exp] is_valid_short_byte(b: int): bol = {
+    return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 63;
+};
+
+// Valid arity range: non-negative and min <= max (or max == -1 for unbounded).
+fun[exp] arity_valid(min_n: int, max_n: int): bol = {
+    return min_n >= 0 and (max_n == 0 - 1 or min_n <= max_n);
+};
+
+fun[exp] exit_ok_code(): int = {
+    return EXIT_OK;
+};
+
+fun[exp] exit_usage_code(): int = {
+    return EXIT_USAGE;
+};
+
+thm[exp] short_dash_rejected: is_valid_short_byte(45) == false = prf { evl; };
+thm[exp] short_eq_rejected: is_valid_short_byte(61) == false = prf { evl; };
+thm[exp] short_space_rejected: is_valid_short_byte(32) == false = prf { evl; };
+
+thm[exp] arity_bounded_ordered(lo, hi: int):
+arity_valid(lo, hi) and hi >= 0 -> lo <= hi = prf {
+    unf arity_valid;
+    lia;
+};
+
+thm[exp] exit_codes_distinct: exit_ok_code() != exit_usage_code() = prf { evl; };

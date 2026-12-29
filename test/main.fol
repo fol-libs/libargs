@@ -3,16 +3,18 @@ use libargs: loc = {"../src"};
 
 pro[] expect_true(label: str, ok: bol): int = {
     if (ok) {
-        std::io::echo_str("ok   " + label);
+        var _o: str = std::io::echo_str("ok   " + label);
         return 0;
     };
-    std::io::echo_str("FAIL " + label);
+    var _e: str = std::io::echo_str("FAIL " + label);
     return 1;
 };
 
 pro[] main(): int = {
     var[mut] bad: int = 0;
     bad = bad + expect_true("libargs version is non-empty", libargs::VERSION == "0.1.0");
-    std::io::echo_str("failures: " + std::fmt::int_to_str(bad));
+    bad = bad + expect_true("exit code constants", libargs::EXIT_OK == 0 and libargs::EXIT_USAGE == 2);
+    bad = bad + run_spec_and_values_tests();
+    var _f: str = std::io::echo_str("failures: " + std::fmt::int_to_str(bad));
     return bad;
 };

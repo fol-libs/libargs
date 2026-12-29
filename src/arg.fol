@@ -1,0 +1,257 @@
+// Fluent Arg and ArgGroup constructors and builder modifiers.
+
+fun ascii_upper(s: str): str = {
+    var n: int = .len(s);
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: int = std::strn::byte_at(s, i);
+        if (b >= 97 and b <= 122) {
+            out.push(.narrow(b - 32) || 0);
+        } else {
+            out.push(.narrow(b) || 0);
+        };
+        i = i + 1;
+    };
+    return .str_from_bytes(out);
+};
+
+fun arg_base(id: str, kind: ArgKind, long_name: str, value_name: str, vt: ValueType, min_n: int, max_n: int): Arg = {
+    return {
+        id = id,
+        kind = kind,
+        short_name = "",
+        long_name = long_name,
+        aliases = {},
+        value_name = value_name,
+        help_text = "",
+        long_help_text = "",
+        required = false,
+        has_default = false,
+        default_value = "",
+        env_var = "",
+        multiple = false,
+        negatable = false,
+        value_type = vt,
+        has_int_range = false,
+        int_min = 0,
+        int_max = 0,
+        has_flt_range = false,
+        flt_min = 0.0,
+        flt_max = 0.0,
+        possible_values = {},
+        global = false,
+        hidden = false,
+        allow_hyphen_values = false,
+        min_args = min_n,
+        max_args = max_n,
+        value_delimiter = "",
+        conflicts_with = {},
+        requires = {},
+    };
+};
+
+// Primary Arg constructors.
+fun[exp] flag(id: str): Arg = {
+    return arg_base(id, ArgKind::Flag, id, "", ValueType::Bool, 0, 0);
+};
+
+fun[exp] option(id: str): Arg = {
+    return arg_base(id, ArgKind::Option, id, ascii_upper(id), ValueType::Str, 1, 1);
+};
+
+fun[exp] positional(id: str): Arg = {
+    return arg_base(id, ArgKind::Positional, "", ascii_upper(id), ValueType::Str, 1, 1);
+};
+
+// Fluent Arg modifiers.
+fun[exp] (Arg)short(ch: str): Arg = {
+    var[mut] a: Arg = self;
+    a.short_name = ch;
+    return a;
+};
+
+fun[exp] (Arg)long(name: str): Arg = {
+    var[mut] a: Arg = self;
+    a.long_name = name;
+    return a;
+};
+
+fun[exp] (Arg)alias(name: str): Arg = {
+    var[mut] a: Arg = self;
+    a.aliases.push(name);
+    return a;
+};
+
+fun[exp] (Arg)value_name(name: str): Arg = {
+    var[mut] a: Arg = self;
+    a.value_name = name;
+    return a;
+};
+
+fun[exp] (Arg)help(text: str): Arg = {
+    var[mut] a: Arg = self;
+    a.help_text = text;
+    return a;
+};
+
+fun[exp] (Arg)long_help(text: str): Arg = {
+    var[mut] a: Arg = self;
+    a.long_help_text = text;
+    return a;
+};
+
+fun[exp] (Arg)required(req: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.required = req;
+    return a;
+};
+
+fun[exp] (Arg)default_val(val: str): Arg = {
+    var[mut] a: Arg = self;
+    a.has_default = true;
+    a.default_value = val;
+    return a;
+};
+
+fun[exp] (Arg)env(var_name: str): Arg = {
+    var[mut] a: Arg = self;
+    a.env_var = var_name;
+    return a;
+};
+
+fun[exp] (Arg)multiple(allow: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.multiple = allow;
+    var k_pos: ArgKind = ArgKind::Positional;
+    if (arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+        if (allow and a.max_args == 1) {
+            a.max_args = 0 - 1;
+        } else if (not allow and a.max_args == 0 - 1) {
+            a.max_args = 1;
+        };
+    };
+    return a;
+};
+
+fun[exp] (Arg)count(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    if (enable) {
+        a.kind = ArgKind::Count;
+        a.min_args = 0;
+        a.max_args = 0;
+    } else {
+        var k_cnt: ArgKind = ArgKind::Count;
+        if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
+            a.kind = ArgKind::Flag;
+        };
+    };
+    return a;
+};
+
+fun[exp] (Arg)negatable(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.negatable = enable;
+    return a;
+};
+
+fun[exp] (Arg)possible_values(vals: vec[str]): Arg = {
+    var[mut] a: Arg = self;
+    a.possible_values = vals;
+    return a;
+};
+
+fun[exp] (Arg)value_type(vt: ValueType): Arg = {
+    var[mut] a: Arg = self;
+    a.value_type = vt;
+    return a;
+};
+
+fun[exp] (Arg)int_range(lo: int, hi: int): Arg = {
+    var[mut] a: Arg = self;
+    a.has_int_range = true;
+    a.int_min = lo;
+    a.int_max = hi;
+    a.value_type = ValueType::Int;
+    return a;
+};
+
+fun[exp] (Arg)flt_range(lo: flt, hi: flt): Arg = {
+    var[mut] a: Arg = self;
+    a.has_flt_range = true;
+    a.flt_min = lo;
+    a.flt_max = hi;
+    a.value_type = ValueType::Flt;
+    return a;
+};
+
+fun[exp] (Arg)global(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.global = enable;
+    return a;
+};
+
+fun[exp] (Arg)hidden(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.hidden = enable;
+    return a;
+};
+
+fun[exp] (Arg)allow_hyphen_values(enable: bol): Arg = {
+    var[mut] a: Arg = self;
+    a.allow_hyphen_values = enable;
+    return a;
+};
+
+fun[exp] (Arg)conflicts_with(other_id: str): Arg = {
+    var[mut] a: Arg = self;
+    a.conflicts_with.push(other_id);
+    return a;
+};
+
+fun[exp] (Arg)requires(other_id: str): Arg = {
+    var[mut] a: Arg = self;
+    a.requires.push(other_id);
+    return a;
+};
+
+fun[exp] (Arg)num_args(min_n: int, max_n: int): Arg = {
+    var[mut] a: Arg = self;
+    a.min_args = min_n;
+    a.max_args = max_n;
+    return a;
+};
+
+fun[exp] (Arg)value_delimiter(delim: str): Arg = {
+    var[mut] a: Arg = self;
+    a.value_delimiter = delim;
+    return a;
+};
+
+// Fluent ArgGroup constructor and modifiers.
+fun[exp] group_new(id: str): ArgGroup = {
+    return {
+        id = id,
+        arg_ids = {},
+        required = false,
+        multiple = false,
+    };
+};
+
+fun[exp] (ArgGroup)args(ids: vec[str]): ArgGroup = {
+    var[mut] g: ArgGroup = self;
+    g.arg_ids = ids;
+    return g;
+};
+
+fun[exp] (ArgGroup)required(req: bol): ArgGroup = {
+    var[mut] g: ArgGroup = self;
+    g.required = req;
+    return g;
+};
+
+fun[exp] (ArgGroup)multiple(allow: bol): ArgGroup = {
+    var[mut] g: ArgGroup = self;
+    g.multiple = allow;
+    return g;
+};

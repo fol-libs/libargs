@@ -1,0 +1,237 @@
+// Static Command specification linter checking naming, collisions, arity, ranges, and references.
+
+fun[exp] is_valid_short_str(s: str): bol = {
+    if (.len(s) != 1) { return false; };
+    return is_valid_short_byte(std::strn::byte_at(s, 0));
+};
+
+fun[exp] is_valid_long_name(name: str): bol = {
+    var n: int = .len(name);
+    if (n == 0) { return false; };
+    if (std::strn::byte_at(name, 0) == 45) { return false; };
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: int = std::strn::byte_at(name, i);
+        if (b < 33 or b > 126 or b == 61) { return false; };
+        i = i + 1;
+    };
+    return true;
+};
+
+fun str_vec_contains(xs[bor]: vec[str], target: str): bol = {
+    var n: int = .len(xs);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (xs[i] == target) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+fun make_issue(path: str, arg_id: str, msg: str): SpecIssue = {
+    return { command_path = path, arg_id = arg_id, message = msg };
+};
+
+// Lint every node in a Command arena and return all discovered SpecIssues.
+fun[exp] validate_spec(cmd[bor]: Command): vec[SpecIssue] = {
+    var[mut] issues: vec[SpecIssue] = {};
+    var node_count: int = .len(cmd.nodes);
+    if (node_count == 0) {
+        issues.push(make_issue("", "", "command has no root node"));
+        return issues;
+    };
+
+    var k_pos: ArgKind = ArgKind::Positional;
+    var k_flag: ArgKind = ArgKind::Flag;
+    var[mut] nid: int = 0;
+    while (nid < node_count) {
+        var node: CommandNode = cmd.nodes[nid];
+        var path: str = cmd_full_path(cmd, nid);
+        if (.len(node.name) == 0) {
+            issues.push(make_issue(path, "", "command name must not be empty"));
+        };
+
+        // Check duplicate child subcommand names.
+        var[mut] seen_children: vec[str] = {};
+        var cn: int = .len(node.child_ids);
+        var[mut] ci: int = 0;
+        while (ci < cn) {
+            var cid: int = node.child_ids[ci];
+            if (cid < 0 or cid >= node_count) {
+                issues.push(make_issue(path, "", "subcommand index out of bounds"));
+            } else {
+                var cname: str = cmd.nodes[cid].name;
+                if (str_vec_contains([bor]seen_children, cname)) {
+                    issues.push(make_issue(path, cname, "duplicate subcommand name '" + cname + "'"));
+                } else {
+                    seen_children.push(cname);
+                };
+            };
+            ci = ci + 1;
+        };
+
+        var eff_args: vec[Arg] = cmd_effective_args(cmd, nid);
+        var[mut] seen_ids: vec[str] = {};
+        var[mut] seen_shorts: vec[str] = {};
+        var[mut] seen_longs: vec[str] = {};
+        var[mut] seen_optional_pos: bol = false;
+        var[mut] seen_variadic_pos: bol = false;
+
+        var an: int = .len(node.args);
+        var[mut] ai: int = 0;
+        while (ai < an) {
+            var a: Arg = node.args[ai];
+            if (.len(a.id) == 0) {
+                issues.push(make_issue(path, "", "argument id must not be empty"));
+            } else if (str_vec_contains([bor]seen_ids, a.id)) {
+                issues.push(make_issue(path, a.id, "duplicate argument id '" + a.id + "'"));
+            } else {
+                seen_ids.push(a.id);
+            };
+
+            if (not arity_valid(a.min_args, a.max_args)) {
+                issues.push(make_issue(path, a.id, "invalid num_args bounds"));
+            };
+            if (a.has_int_range and a.int_min > a.int_max) {
+                issues.push(make_issue(path, a.id, "inverted int_range bounds"));
+            };
+            if (a.has_flt_range and a.flt_min > a.flt_max) {
+                issues.push(make_issue(path, a.id, "inverted flt_range bounds"));
+            };
+
+            var is_pos: bol = arg_kind_eq([bor]a.kind, [bor]k_pos);
+            if (is_pos) {
+                if (seen_variadic_pos) {
+                    issues.push(make_issue(path, a.id, "positional '" + a.id + "' appears after variadic positional"));
+                };
+                if (a.required and seen_optional_pos) {
+                    issues.push(make_issue(path, a.id, "required positional '" + a.id + "' appears after optional positional"));
+                };
+                if (not a.required) { seen_optional_pos = true; };
+                if (a.multiple or a.max_args == 0 - 1) { seen_variadic_pos = true; };
+            } else {
+                if (.len(a.short_name) == 0 and .len(a.long_name) == 0) {
+                    issues.push(make_issue(path, a.id, "flag or option must specify a short or long name"));
+                };
+                if (.len(a.short_name) > 0) {
+                    if (not is_valid_short_str(a.short_name)) {
+                        issues.push(make_issue(path, a.id, "invalid short flag '" + a.short_name + "'"));
+                    } else {
+                        if (a.short_name == "h" and not node.disable_help_flag and not node.disable_help_short) {
+                            issues.push(make_issue(path, a.id, "short flag '-h' collides with help; set disable_help_short(true)"));
+                        };
+                        if (str_vec_contains([bor]seen_shorts, a.short_name)) {
+                            issues.push(make_issue(path, a.id, "duplicate short flag '-" + a.short_name + "'"));
+                        } else {
+                            seen_shorts.push(a.short_name);
+                        };
+                    };
+                };
+                if (.len(a.long_name) > 0) {
+                    if (not is_valid_long_name(a.long_name)) {
+                        issues.push(make_issue(path, a.id, "invalid long name '" + a.long_name + "'"));
+                    } else if (str_vec_contains([bor]seen_longs, a.long_name)) {
+                        issues.push(make_issue(path, a.id, "duplicate long name '--" + a.long_name + "'"));
+                    } else {
+                        seen_longs.push(a.long_name);
+                    };
+                    if (a.negatable and arg_kind_eq([bor]a.kind, [bor]k_flag)) {
+                        var neg_name: str = "no-" + a.long_name;
+                        if (str_vec_contains([bor]seen_longs, neg_name)) {
+                            issues.push(make_issue(path, a.id, "negatable flag '--" + neg_name + "' collides with existing long name"));
+                        } else {
+                            seen_longs.push(neg_name);
+                        };
+                    };
+                };
+
+                var aln: int = .len(a.aliases);
+                var[mut] ali_i: int = 0;
+                while (ali_i < aln) {
+                    var al: str = a.aliases[ali_i];
+                    if (.len(al) == 1) {
+                        if (not is_valid_short_str(al)) {
+                            issues.push(make_issue(path, a.id, "invalid short alias '" + al + "'"));
+                        } else {
+                            if (al == "h" and not node.disable_help_flag and not node.disable_help_short) {
+                                issues.push(make_issue(path, a.id, "short alias '-h' collides with help; set disable_help_short(true)"));
+                            };
+                            if (str_vec_contains([bor]seen_shorts, al)) {
+                                issues.push(make_issue(path, a.id, "duplicate short alias '-" + al + "'"));
+                            } else {
+                                seen_shorts.push(al);
+                            };
+                        };
+                    } else {
+                        if (not is_valid_long_name(al)) {
+                            issues.push(make_issue(path, a.id, "invalid long alias '" + al + "'"));
+                        } else if (str_vec_contains([bor]seen_longs, al)) {
+                            issues.push(make_issue(path, a.id, "duplicate long alias '--" + al + "'"));
+                        } else {
+                            seen_longs.push(al);
+                        };
+                    };
+                    ali_i = ali_i + 1;
+                };
+            };
+
+            // Cross-argument reference checks against effective args.
+            var cfn: int = .len(a.conflicts_with);
+            var[mut] cfi: int = 0;
+            while (cfi < cfn) {
+                var tid: str = a.conflicts_with[cfi];
+                if (tid == a.id) {
+                    issues.push(make_issue(path, a.id, "argument cannot conflict with itself"));
+                } else if (not arg_list_has_id([bor]eff_args, tid)) {
+                    issues.push(make_issue(path, a.id, "dangling conflicts_with target '" + tid + "'"));
+                };
+                cfi = cfi + 1;
+            };
+
+            var rqn: int = .len(a.requires);
+            var[mut] rqi: int = 0;
+            while (rqi < rqn) {
+                var tid: str = a.requires[rqi];
+                if (tid == a.id) {
+                    issues.push(make_issue(path, a.id, "argument cannot require itself"));
+                } else if (not arg_list_has_id([bor]eff_args, tid)) {
+                    issues.push(make_issue(path, a.id, "dangling requires target '" + tid + "'"));
+                };
+                rqi = rqi + 1;
+            };
+
+            ai = ai + 1;
+        };
+
+        // Validate ArgGroup definitions and member IDs.
+        var[mut] seen_groups: vec[str] = {};
+        var gn: int = .len(node.groups);
+        var[mut] gi: int = 0;
+        while (gi < gn) {
+            var g: ArgGroup = node.groups[gi];
+            if (.len(g.id) == 0) {
+                issues.push(make_issue(path, "", "group id must not be empty"));
+            } else if (str_vec_contains([bor]seen_groups, g.id)) {
+                issues.push(make_issue(path, g.id, "duplicate group id '" + g.id + "'"));
+            } else {
+                seen_groups.push(g.id);
+            };
+            var gmn: int = .len(g.arg_ids);
+            if (gmn == 0) {
+                issues.push(make_issue(path, g.id, "group '" + g.id + "' has no member arguments"));
+            };
+            var[mut] gmi: int = 0;
+            while (gmi < gmn) {
+                var mid: str = g.arg_ids[gmi];
+                if (not arg_list_has_id([bor]eff_args, mid)) {
+                    issues.push(make_issue(path, g.id, "group '" + g.id + "' references unknown argument '" + mid + "'"));
+                };
+                gmi = gmi + 1;
+            };
+            gi = gi + 1;
+        };
+
+        nid = nid + 1;
+    };
+    return issues;
+};
