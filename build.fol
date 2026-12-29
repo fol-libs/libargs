@@ -1,0 +1,48 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "libargs",
+        version = "0.1.0",
+        kind = "lib",
+        description = "Pure-FOL declarative CLI argument parser, colored help renderer, and shell completion generator",
+        license = "MIT",
+    });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    build.add_dep({
+        alias = "libcolr",
+        source = "git",
+        target = "git+https://github.com/fol-libs/libcolr.git",
+        version = "tag:v0.1.0",
+    });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var optimize = graph.standard_optimize();
+    var root = graph.add_module({ name = "root", root = "src/lib.fol" });
+    var lib = graph.add_static_lib({
+        name = "libargs",
+        root = "src/lib.fol",
+        fol_model = "memo",
+        target = target,
+        optimize = optimize,
+    });
+    var app = graph.add_exe({
+        name = "libargs",
+        root = "cmd/main.fol",
+        fol_model = "memo",
+        target = target,
+        optimize = optimize,
+    });
+    var tests = graph.add_test({
+        name = "libargs-test",
+        root = "test/main.fol",
+        fol_model = "memo",
+        target = target,
+        optimize = optimize,
+    });
+    build.export_module({ name = "root", module = root });
+    build.export_artifact({ name = "libargs", artifact = lib });
+    graph.install(lib);
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
