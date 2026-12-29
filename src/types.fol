@@ -306,6 +306,12 @@ typ[exp] SpecIssue: rec = {
     message: str,
 };
 
+typ[exp] CompletionCandidate: rec = {
+    value: str,
+    description: str,
+    hint: ValueHint,
+};
+
 // Enum tag helpers for comparisons across modules.
 fun arg_kind_tag(k[bor]: ArgKind): int = {
     when (k) {

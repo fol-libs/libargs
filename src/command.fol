@@ -414,6 +414,20 @@ fun[exp] (Command)no_args(): Command = {
     return c;
 };
 
+// Add a standard 'completion <shell>' subcommand accepting bash, zsh, fish, or oslo.
+fun[exp] cmd_with_completion_subcommand(cmd: Command): Command = {
+    var comp_sub: Command = cmd_new("completion")
+    .about("Generate shell completion scripts")
+    .arg(positional("shell")
+        .required(true)
+        .possible_value(possible_val("bash").help("Generate Bash completions"))
+        .possible_value(possible_val("zsh").help("Generate Zsh completions"))
+        .possible_value(possible_val("fish").help("Generate Fish completions"))
+        .possible_value(possible_val("oslo").help("Generate Oslo Lua completions"))
+        .help("Target shell"));
+    return cmd.subcommand(comp_sub);
+};
+
 // Command tree traversal and lookup helpers.
 fun[exp] cmd_node_count(cmd[bor]: Command): int = {
     return .len(cmd.nodes);

@@ -1,4 +1,4 @@
-// Shell completion emitters for Bash, Zsh, Fish, and Oslo.
+// Dynamic complete_argv engine and static completion emitters for Bash, Zsh, Fish, and Oslo.
 
 fun comp_sanitize_ident(s: str): str = {
     var n: int = .len(s);
@@ -96,6 +96,29 @@ fun comp_escape_fish_sq(s: str): str = {
     return out;
 };
 
+// Escape a Fish complete -a item (name or description) inside single quotes without breaking on spaces.
+fun comp_escape_fish_arg_item(s: str): str = {
+    var n: int = .len(s);
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: int = std::strn::byte_at(s, i);
+        if (b == 92) {
+            out = out + "\\\\\\\\";
+        } else if (b == 39) {
+            out = out + "\\\\\\'";
+        } else if (b == 32 or b == 10 or b == 13 or b == 9) {
+            out = out + "\\ ";
+        } else if (b == 34 or b == 36 or b == 40 or b == 41) {
+            out = out + "\\" + std::strn::sub(s, i, 1);
+        } else {
+            out = out + std::strn::sub(s, i, 1);
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
 fun comp_fish_quote_tok(s: str): str = {
     var n: int = .len(s);
     var[mut] needs_q: bol = n == 0;
@@ -151,6 +174,8 @@ fun comp_escape_zsh_choice(s: str): str = {
             out = out + "\\\\";
         } else if (b == 32 or b == 40 or b == 41 or b == 58) {
             out = out + "\\" + std::strn::sub(s, i, 1);
+        } else if (b == 10 or b == 13 or b == 9) {
+            out = out + "\\ ";
         } else {
             out = out + std::strn::sub(s, i, 1);
         };
@@ -224,16 +249,26 @@ fun comp_negatable_desc(a[bor]: Arg): str = {
     return "Disable --" + a.long_name;
 };
 
+fun comp_arg_visible(a[bor]: Arg): bol = {
+    return (not a.hidden) and (.len(a.deprecated_msg) == 0);
+};
+
 fun comp_node_is_hidden(cmd[bor]: Command, cmd_id: int): bol = {
     var n: int = .len(cmd.nodes);
     var[mut] cur: int = cmd_id;
     var[mut] steps: int = 0;
     while (cur >= 0 and cur < n and steps < n) {
-        if (cmd.nodes[cur].hidden) { return true; };
+        if (cmd.nodes[cur].hidden or (cur > 0 and .len(cmd.nodes[cur].deprecated_msg) > 0)) {
+            return true;
+        };
         cur = cmd.nodes[cur].parent;
         steps = steps + 1;
     };
     return false;
+};
+
+fun comp_child_visible(node[bor]: CommandNode): bol = {
+    return (not node.hidden) and (.len(node.deprecated_msg) == 0);
 };
 
 fun comp_node_fn_name(cmd[bor]: Command, cmd_id: int): str = {
@@ -299,6 +334,14 @@ fun comp_is_cmd_hint(a[bor]: Arg): bol = {
     return value_hint_eq([bor]a.value_hint, [bor]vh_cmd);
 };
 
+fun comp_effective_hint(a[bor]: Arg): ValueHint = {
+    var vh_unk: ValueHint = ValueHint::Unknown;
+    if (not value_hint_eq([bor]a.value_hint, [bor]vh_unk)) { return a.value_hint; };
+    var vt_path: ValueType = ValueType::Path;
+    if (value_type_eq([bor]a.value_type, [bor]vt_path)) { return ValueHint::FilePath; };
+    return ValueHint::Unknown;
+};
+
 fun comp_bash_compgen_kind(a[bor]: Arg): str = {
     if (comp_is_dir_hint(a)) { return "-d"; };
     if (comp_is_cmd_hint(a)) { return "-c"; };
@@ -340,6 +383,488 @@ fun comp_join_nl_bash(words[bor]: vec[str]): str = {
     return "$'" + out + "'";
 };
 
+// Dynamic completion engine helpers (Cobra __complete style).
+fun str_starts_with_mode(text: str, pfx: str, ignore_case: bol): bol = {
+    if (.len(pfx) == 0) { return true; };
+    if (ignore_case) { return std::strn::starts_with(std::strn::to_lower(text), std::strn::to_lower(pfx)); };
+    return std::strn::starts_with(text, pfx);
+};
+
+fun comp_has_traverse_in_path(cmd[bor]: Command, path_cids[bor]: vec[int]): bol = {
+    var[mut] i: int = 0;
+    while (i + 1 < .len(path_cids)) {
+        if (cmd.nodes[path_cids[i]].traverse_children) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+fun comp_collect_available_args(cmd[bor]: Command, path_cids[bor]: vec[int]): vec[Arg] = {
+    var leaf_cid: int = path_cids[.len(path_cids) - 1];
+    var[mut] out: vec[Arg] = cmd_effective_args(cmd, leaf_cid);
+    if (not comp_has_traverse_in_path(cmd, path_cids)) { return out; };
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] pi: int = .len(path_cids) - 2;
+    while (pi >= 0) {
+        var pargs: vec[Arg] = cmd.nodes[path_cids[pi]].args;
+        var[mut] ai: int = 0;
+        while (ai < .len(pargs)) {
+            if (not arg_kind_eq([bor]pargs[ai].kind, [bor]k_pos) and not arg_list_has_id([bor]out, pargs[ai].id)) {
+                out.push(pargs[ai]);
+            };
+            ai = ai + 1;
+        };
+        pi = pi - 1;
+    };
+    return out;
+};
+
+fun comp_arg_eligible(a[bor]: Arg, eff[bor]: vec[Arg], node[bor]: CommandNode, used_ids[bor]: vec[str]): bol = {
+    if (not comp_arg_visible(a)) { return false; };
+    var k_cnt: ArgKind = ArgKind::Count;
+    if (str_vec_contains(used_ids, a.id)) {
+        if (not a.multiple and not a.override_self and not arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
+            return false;
+        };
+    };
+    var[mut] ui: int = 0;
+    while (ui < .len(used_ids)) {
+        var uid: str = used_ids[ui];
+        if (uid != a.id) {
+            if (a.exclusive) { return false; };
+            if (str_vec_contains([bor]a.conflicts_with, uid)) { return false; };
+            var[mut] ei: int = 0;
+            while (ei < .len(eff)) {
+                if (eff[ei].id == uid) {
+                    if (eff[ei].exclusive) { return false; };
+                    if (str_vec_contains([bor]eff[ei].conflicts_with, a.id)) { return false; };
+                };
+                ei = ei + 1;
+            };
+            var[mut] gi: int = 0;
+            while (gi < .len(node.groups)) {
+                var g: ArgGroup = node.groups[gi];
+                if (not g.multiple and str_vec_contains([bor]g.arg_ids, a.id) and str_vec_contains([bor]g.arg_ids, uid)) {
+                    return false;
+                };
+                gi = gi + 1;
+            };
+        };
+        ui = ui + 1;
+    };
+    return true;
+};
+
+fun complete_arg_values(a[bor]: Arg, val_prefix: str, out_prefix: str): vec[CompletionCandidate] = {
+    var[mut] out: vec[CompletionCandidate] = {};
+    var rn: int = .len(a.rich_possible_values);
+    if (rn > 0) {
+        var[mut] has_any_vis: bol = false;
+        var[mut] i: int = 0;
+        while (i < rn) {
+            var pv: PossibleValue = a.rich_possible_values[i];
+            if (not pv.hidden) {
+                has_any_vis = true;
+                if (str_starts_with_mode(pv.name, val_prefix, a.ignore_case)) {
+                    out.push({
+                        value = out_prefix + pv.name,
+                        description = pv.help_text,
+                        hint = ValueHint::Unknown,
+                    });
+                };
+            };
+            i = i + 1;
+        };
+        if (has_any_vis) { return out; };
+    } else if (.len(a.possible_values) > 0) {
+        var[mut] i: int = 0;
+        while (i < .len(a.possible_values)) {
+            var pv_name: str = a.possible_values[i];
+            if (str_starts_with_mode(pv_name, val_prefix, a.ignore_case)) {
+                out.push({
+                    value = out_prefix + pv_name,
+                    description = "",
+                    hint = ValueHint::Unknown,
+                });
+            };
+            i = i + 1;
+        };
+        return out;
+    };
+    var eh: ValueHint = comp_effective_hint(a);
+    var vh_unk: ValueHint = ValueHint::Unknown;
+    if (not value_hint_eq([bor]eh, [bor]vh_unk)) {
+        out.push({
+            value = out_prefix,
+            description = a.help_text,
+            hint = eh,
+        });
+    };
+    return out;
+};
+
+fun comp_select_positional(eff[bor]: vec[Arg], pre_dd_pos: int, post_dd_pos: int, after_dd: bol): int = {
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] pos_idxs: vec[int] = {};
+    var[mut] i: int = 0;
+    while (i < .len(eff)) {
+        if (comp_arg_visible([bor]eff[i]) and arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
+            pos_idxs.push(i);
+        };
+        i = i + 1;
+    };
+    var pn: int = .len(pos_idxs);
+    if (pn == 0) { return 0 - 1; };
+
+    if (after_dd) {
+        // Check if a last(true) positional exists and all earlier required positionals are satisfied.
+        var[mut] last_slot: int = 0 - 1;
+        i = 0;
+        while (i < pn) {
+            if (eff[pos_idxs[i]].last) { last_slot = i; break; };
+            i = i + 1;
+        };
+        if (last_slot >= 0) {
+            var[mut] req_needed: int = 0;
+            i = 0;
+            while (i < last_slot) {
+                var a: Arg = eff[pos_idxs[i]];
+                if (a.required) {
+                    if (a.min_args > 0) { req_needed = req_needed + a.min_args; } else { req_needed = req_needed + 1; };
+                };
+                i = i + 1;
+            };
+            if (pre_dd_pos >= req_needed) {
+                var la: Arg = eff[pos_idxs[last_slot]];
+                if (la.multiple or la.max_args == 0 - 1 or post_dd_pos < la.max_args) {
+                    return pos_idxs[last_slot];
+                };
+                return 0 - 1;
+            };
+        };
+    };
+
+    var[mut] rem: int = pre_dd_pos;
+    if (after_dd) { rem = pre_dd_pos + post_dd_pos; };
+    i = 0;
+    while (i < pn) {
+        var a: Arg = eff[pos_idxs[i]];
+        if (a.last and not after_dd) { return 0 - 1; };
+        if (a.multiple or a.max_args == 0 - 1) { return pos_idxs[i]; };
+        var cap: int = a.max_args;
+        if (cap <= 0 or rem < cap) { return pos_idxs[i]; };
+        rem = rem - cap;
+        i = i + 1;
+    };
+    return 0 - 1;
+};
+
+// Pure dynamic completion engine walking words[0..cursor] to compute contextual candidates.
+fun[exp] complete_argv(cmd[bor]: Command, words[bor]: vec[str], cursor: int): vec[CompletionCandidate] = {
+    if (.len(cmd.nodes) == 0) { return {}; };
+    var wn: int = .len(words);
+    var[mut] cur_idx: int = cursor;
+    if (cur_idx < 0) { cur_idx = 0; };
+    if (cur_idx > wn) { cur_idx = wn; };
+    var[mut] prefix: str = "";
+    if (cur_idx < wn) { prefix = words[cur_idx]; };
+
+    var[mut] active_cid: int = 0;
+    var[mut] path_cids: vec[int] = { 0 };
+    var[mut] eff: vec[Arg] = comp_collect_available_args(cmd, [bor]path_cids);
+    var[mut] used_ids: vec[str] = {};
+    var[mut] after_dd: bol = false;
+    var[mut] pre_dd_pos: int = 0;
+    var[mut] post_dd_pos: int = 0;
+    var[mut] pending_opt: bol = false;
+    var[mut] pending_arg: Arg = flag("");
+    var[mut] pending_taken: int = 0;
+
+    var k_opt: ArgKind = ArgKind::Option;
+    var k_pos: ArgKind = ArgKind::Positional;
+    var k_flag: ArgKind = ArgKind::Flag;
+    var k_sf: ArgKind = ArgKind::SetFalse;
+
+    var[mut] i: int = 0;
+    while (i < cur_idx) {
+        var w: str = words[i];
+        var[mut] handled: bol = false;
+
+        if (pending_opt) {
+            if (.len(pending_arg.value_terminator) > 0 and w == pending_arg.value_terminator) {
+                pending_opt = false;
+                pending_taken = 0;
+                handled = true;
+            } else {
+                var min_met: bol = pending_taken >= pending_arg.min_args;
+                var stop_greedy: bol = min_met and (not can_consume_value([bor]pending_arg, [bor]cmd.nodes[active_cid], w) or is_subcmd_or_auto_help(cmd, active_cid, w));
+                if (stop_greedy) {
+                    pending_opt = false;
+                    pending_taken = 0;
+                } else {
+                    pending_taken = pending_taken + 1;
+                    if (pending_arg.max_args >= 0 and pending_taken >= pending_arg.max_args) {
+                        pending_opt = false;
+                        pending_taken = 0;
+                    };
+                    handled = true;
+                };
+            };
+        };
+
+        if (not handled and not after_dd and w == "--") {
+            after_dd = true;
+            handled = true;
+        };
+
+        if (not handled and not after_dd and std::strn::starts_with(w, "--") and .len(w) > 2) {
+            var rest: str = std::strn::sub(w, 2, .len(w) - 2);
+            var eq: int = std::strn::find(rest, "=");
+            var[mut] lname: str = rest;
+            var has_eq: bol = eq >= 0;
+            if (has_eq) { lname = std::strn::sub(rest, 0, eq); };
+            var[mut] aidx: int = find_long_arg([bor]eff, lname);
+            if (aidx < 0 and std::strn::starts_with(lname, "no-")) {
+                aidx = find_negatable_flag([bor]eff, std::strn::sub(lname, 3, .len(lname) - 3));
+            };
+            if (aidx >= 0) {
+                var a: Arg = eff[aidx];
+                if (not str_vec_contains([bor]used_ids, a.id)) { used_ids.push(a.id); };
+                if (arg_kind_eq([bor]a.kind, [bor]k_opt) and not has_eq and (a.max_args == 0 - 1 or a.max_args > 0)) {
+                    pending_opt = true;
+                    pending_arg = a;
+                    pending_taken = 0;
+                };
+            };
+            handled = true;
+        };
+
+        if (not handled and not after_dd and std::strn::starts_with(w, "-") and .len(w) > 1) {
+            var wlen: int = .len(w);
+            var[mut] k: int = 1;
+            while (k < wlen) {
+                var ch: str = std::strn::sub(w, k, 1);
+                var aidx: int = find_short_arg([bor]eff, ch);
+                if (aidx >= 0) {
+                    var a: Arg = eff[aidx];
+                    if (not str_vec_contains([bor]used_ids, a.id)) { used_ids.push(a.id); };
+                    if (arg_kind_eq([bor]a.kind, [bor]k_opt)) {
+                        if (k + 1 < wlen) {
+                            if (a.min_args > 1) {
+                                pending_opt = true;
+                                pending_arg = a;
+                                pending_taken = 1;
+                            };
+                        } else if (a.max_args == 0 - 1 or a.max_args > 0) {
+                            pending_opt = true;
+                            pending_arg = a;
+                            pending_taken = 0;
+                        };
+                        break;
+                    };
+                };
+                k = k + 1;
+            };
+            handled = true;
+        };
+
+        if (not handled and not after_dd) {
+            var cid: int = cmd_find_child(cmd, active_cid, w);
+            if (cid >= 0) {
+                active_cid = cid;
+                path_cids.push(cid);
+                var next_eff: vec[Arg] = comp_collect_available_args(cmd, [bor]path_cids);
+                var[mut] kept_used: vec[str] = {};
+                var[mut] ui: int = 0;
+                while (ui < .len(used_ids)) {
+                    if (arg_list_has_id([bor]next_eff, used_ids[ui])) {
+                        kept_used.push(used_ids[ui]);
+                    };
+                    ui = ui + 1;
+                };
+                eff = next_eff;
+                used_ids = kept_used;
+                pre_dd_pos = 0;
+                post_dd_pos = 0;
+                handled = true;
+            };
+        };
+
+        if (not handled) {
+            var pidx: int = comp_select_positional([bor]eff, pre_dd_pos, post_dd_pos, after_dd);
+            if (pidx >= 0) {
+                var pid: str = eff[pidx].id;
+                if (not str_vec_contains([bor]used_ids, pid)) { used_ids.push(pid); };
+            };
+            if (after_dd) {
+                post_dd_pos = post_dd_pos + 1;
+            } else {
+                pre_dd_pos = pre_dd_pos + 1;
+            };
+        };
+        i = i + 1;
+    };
+
+    var node: CommandNode = cmd.nodes[active_cid];
+
+    // 1. Attached --long=<val> (options and boolean flags) or -s=<val>.
+    if (not after_dd and not pending_opt) {
+        if (std::strn::starts_with(prefix, "--")) {
+            var eq: int = std::strn::find(prefix, "=");
+            if (eq > 2) {
+                var lname: str = std::strn::sub(prefix, 2, eq - 2);
+                var vpref: str = std::strn::sub(prefix, eq + 1, .len(prefix) - eq - 1);
+                var opref: str = std::strn::sub(prefix, 0, eq + 1);
+                var aidx: int = find_long_arg([bor]eff, lname);
+                if (aidx >= 0) {
+                    var a: Arg = eff[aidx];
+                    if (arg_kind_eq([bor]a.kind, [bor]k_opt)) {
+                        return complete_arg_values([bor]a, vpref, opref);
+                    };
+                    if (arg_kind_eq([bor]a.kind, [bor]k_flag) or arg_kind_eq([bor]a.kind, [bor]k_sf)) {
+                        var[mut] bout: vec[CompletionCandidate] = {};
+                        if (str_starts_with_mode("true", vpref, true)) {
+                            bout.push({ value = opref + "true", description = a.help_text, hint = ValueHint::Unknown });
+                        };
+                        if (str_starts_with_mode("false", vpref, true)) {
+                            bout.push({ value = opref + "false", description = a.help_text, hint = ValueHint::Unknown });
+                        };
+                        return bout;
+                    };
+                };
+                return {};
+            };
+        } else if (std::strn::starts_with(prefix, "-") and .len(prefix) >= 3 and std::strn::sub(prefix, 2, 1) == "=") {
+            var ch: str = std::strn::sub(prefix, 1, 1);
+            var vpref: str = std::strn::sub(prefix, 3, .len(prefix) - 3);
+            var opref: str = std::strn::sub(prefix, 0, 3);
+            var aidx: int = find_short_arg([bor]eff, ch);
+            if (aidx >= 0 and arg_kind_eq([bor]eff[aidx].kind, [bor]k_opt)) {
+                return complete_arg_values([bor]eff[aidx], vpref, opref);
+            };
+            return {};
+        };
+    };
+
+    // 2. Pending option value completion.
+    if (pending_opt) {
+        var min_met: bol = pending_taken >= pending_arg.min_args;
+        var allow_flag_instead: bol = min_met and not after_dd and std::strn::starts_with(prefix, "-") and not can_consume_value([bor]pending_arg, [bor]node, prefix);
+        if (not allow_flag_instead) {
+            return complete_arg_values([bor]pending_arg, prefix, "");
+        };
+    };
+
+    // 3. Flag / option prefix completion before '--'.
+    if (not after_dd and std::strn::starts_with(prefix, "-")) {
+        var[mut] out: vec[CompletionCandidate] = {};
+        var is_long_pfx: bol = std::strn::starts_with(prefix, "--");
+        var[mut] ai: int = 0;
+        while (ai < .len(eff)) {
+            var a: Arg = eff[ai];
+            if (not arg_kind_eq([bor]a.kind, [bor]k_pos) and comp_arg_eligible([bor]a, [bor]eff, [bor]node, [bor]used_ids)) {
+                if (.len(a.long_name) > 0) {
+                    var ltok: str = "--" + a.long_name;
+                    if (std::strn::starts_with(ltok, prefix)) {
+                        out.push({ value = ltok, description = a.help_text, hint = ValueHint::Unknown });
+                    };
+                    if (a.negatable and arg_kind_eq([bor]a.kind, [bor]k_flag)) {
+                        var ntok: str = "--no-" + a.long_name;
+                        if (std::strn::starts_with(ntok, prefix)) {
+                            out.push({ value = ntok, description = comp_negatable_desc([bor]a), hint = ValueHint::Unknown });
+                        };
+                    };
+                };
+                var[mut] ki: int = 0;
+                while (ki < .len(a.aliases)) {
+                    var al: str = a.aliases[ki];
+                    if (.len(al) > 1) {
+                        var atok: str = "--" + al;
+                        if (std::strn::starts_with(atok, prefix)) {
+                            out.push({ value = atok, description = a.help_text, hint = ValueHint::Unknown });
+                        };
+                    } else if (.len(al) == 1 and not is_long_pfx) {
+                        var stok: str = "-" + al;
+                        if (std::strn::starts_with(stok, prefix)) {
+                            out.push({ value = stok, description = a.help_text, hint = ValueHint::Unknown });
+                        };
+                    };
+                    ki = ki + 1;
+                };
+                if (.len(a.short_name) > 0 and not is_long_pfx) {
+                    var stok: str = "-" + a.short_name;
+                    if (std::strn::starts_with(stok, prefix)) {
+                        out.push({ value = stok, description = a.help_text, hint = ValueHint::Unknown });
+                    };
+                };
+            };
+            ai = ai + 1;
+        };
+        if (not node.disable_help_flag) {
+            if (std::strn::starts_with("--help", prefix)) {
+                out.push({ value = "--help", description = "Print help", hint = ValueHint::Unknown });
+            };
+            if (not node.disable_help_short and not is_long_pfx and std::strn::starts_with("-h", prefix)) {
+                out.push({ value = "-h", description = "Print help", hint = ValueHint::Unknown });
+            };
+        };
+        var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
+        if (has_ver) {
+            if (std::strn::starts_with("--version", prefix)) {
+                out.push({ value = "--version", description = "Print version", hint = ValueHint::Unknown });
+            };
+            if (not is_long_pfx and std::strn::starts_with("-V", prefix)) {
+                out.push({ value = "-V", description = "Print version", hint = ValueHint::Unknown });
+            };
+        };
+        return out;
+    };
+
+    // 4. Subcommand (including auto-help) and positional completion.
+    var[mut] out: vec[CompletionCandidate] = {};
+    if (not after_dd) {
+        var sorted_cids: vec[int] = stable_sort_child_ids(cmd, [bor]node.child_ids);
+        var[mut] has_vis_child: bol = false;
+        var[mut] has_explicit_help: bol = false;
+        var[mut] ci: int = 0;
+        while (ci < .len(sorted_cids)) {
+            var ch: CommandNode = cmd.nodes[sorted_cids[ci]];
+            if (ch.name == "help") { has_explicit_help = true; };
+            if (comp_child_visible([bor]ch)) {
+                has_vis_child = true;
+                if (std::strn::starts_with(ch.name, prefix)) {
+                    out.push({ value = ch.name, description = ch.about_text, hint = ValueHint::Unknown });
+                };
+                if (.len(prefix) > 0) {
+                    var[mut] ai: int = 0;
+                    while (ai < .len(ch.aliases)) {
+                        var al: str = ch.aliases[ai];
+                        if (al != ch.name and std::strn::starts_with(al, prefix)) {
+                            out.push({ value = al, description = ch.about_text, hint = ValueHint::Unknown });
+                        };
+                        ai = ai + 1;
+                    };
+                };
+            };
+            ci = ci + 1;
+        };
+        if (has_vis_child and not has_explicit_help and not node.disable_help_flag and std::strn::starts_with("help", prefix)) {
+            out.push({ value = "help", description = "Print help for a subcommand", hint = ValueHint::Unknown });
+        };
+    };
+
+    var pidx: int = comp_select_positional([bor]eff, pre_dd_pos, post_dd_pos, after_dd);
+    if (pidx >= 0) {
+        var pvals: vec[CompletionCandidate] = complete_arg_values([bor]eff[pidx], prefix, "");
+        var[mut] pi: int = 0;
+        while (pi < .len(pvals)) {
+            out.push(pvals[pi]);
+            pi = pi + 1;
+        };
+    };
+    return out;
+};
+
 // Bash completion emitter.
 fun emit_bash(cmd[bor]: Command): str = {
     var root_name: str = cmd.nodes[0].name;
@@ -347,6 +872,8 @@ fun emit_bash(cmd[bor]: Command): str = {
     var node_cnt: int = .len(cmd.nodes);
     var k_pos: ArgKind = ArgKind::Positional;
     var k_opt: ArgKind = ArgKind::Option;
+    var k_flag: ArgKind = ArgKind::Flag;
+    var k_sf: ArgKind = ArgKind::SetFalse;
 
     var[mut] out: str = "# Bash completion for " + root_name + " (generated by libargs).\n";
     out = out + fn_name + "() {\n";
@@ -378,7 +905,7 @@ fun emit_bash(cmd[bor]: Command): str = {
             var[mut] ai: int = 0;
             while (ai < .len(eff)) {
                 var a: Arg = eff[ai];
-                if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_opt) and a.min_args > 0) {
+                if (comp_arg_visible([bor]a) and arg_kind_eq([bor]a.kind, [bor]k_opt) and a.min_args > 0) {
                     var fls: vec[str] = comp_arg_all_flags([bor]a);
                     var[mut] fi: int = 0;
                     while (fi < .len(fls)) {
@@ -393,7 +920,7 @@ fun emit_bash(cmd[bor]: Command): str = {
             var[mut] ci: int = 0;
             while (ci < .len(cids)) {
                 var cid: int = cids[ci];
-                if (not cmd.nodes[cid].hidden) {
+                if (comp_child_visible([bor]cmd.nodes[cid])) {
                     var child: CommandNode = cmd.nodes[cid];
                     var cpath: str = cmd_full_path(cmd, cid);
                     var[mut] cpat: str = "\"" + ppath + ":" + child.name + "\"";
@@ -420,53 +947,67 @@ fun emit_bash(cmd[bor]: Command): str = {
             var ppath: str = cmd_full_path(cmd, nid);
             var eff: vec[Arg] = cmd_effective_args(cmd, nid);
             var en: int = .len(eff);
-            var has_ver: bol = .len(node.version_text) > 0 and not node.disable_version_flag;
+            var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
             out = out + "        \"" + ppath + "\")\n";
 
-            // --opt=value completion (long_name + long aliases).
+            // --opt=value and --flag=bool completion.
             var[mut] has_eq_cases: bol = false;
             var[mut] ai: int = 0;
             while (ai < en) {
                 var a: Arg = eff[ai];
-                var cg_kind: str = comp_bash_compgen_kind([bor]a);
-                if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_opt) and (.len(a.possible_values) > 0 or .len(cg_kind) > 0)) {
-                    var[mut] longs: vec[str] = {};
-                    if (.len(a.long_name) > 0) { longs.push(a.long_name); };
-                    var[mut] li: int = 0;
-                    while (li < .len(a.aliases)) {
-                        if (.len(a.aliases[li]) > 1) { longs.push(a.aliases[li]); };
-                        li = li + 1;
-                    };
-                    li = 0;
-                    while (li < .len(longs)) {
-                        var lname: str = longs[li];
+                if (comp_arg_visible([bor]a)) {
+                    var vis_pvs: vec[str] = collect_visible_value_candidates([bor]a);
+                    var cg_kind: str = comp_bash_compgen_kind([bor]a);
+                    var is_bool_fl: bol = arg_kind_eq([bor]a.kind, [bor]k_flag) or arg_kind_eq([bor]a.kind, [bor]k_sf);
+                    if (arg_kind_eq([bor]a.kind, [bor]k_opt) and (.len(vis_pvs) > 0 or .len(cg_kind) > 0)) {
+                        var[mut] longs: vec[str] = {};
+                        if (.len(a.long_name) > 0) { longs.push(a.long_name); };
+                        var[mut] li: int = 0;
+                        while (li < .len(a.aliases)) {
+                            if (.len(a.aliases[li]) > 1) { longs.push(a.aliases[li]); };
+                            li = li + 1;
+                        };
+                        li = 0;
+                        while (li < .len(longs)) {
+                            var lname: str = longs[li];
+                            if (not has_eq_cases) {
+                                out = out + "            case \"$cur\" in\n";
+                                has_eq_cases = true;
+                            };
+                            out = out + "                --" + lname + "=*)\n";
+                            if (.len(vis_pvs) > 0) {
+                                out = out + "                    local IFS=$'\\n'\n";
+                                out = out + "                    COMPREPLY=( $(compgen -W " + comp_join_nl_bash([bor]vis_pvs) + " -- \"${cur#*=}\") )\n";
+                            } else {
+                                out = out + "                    COMPREPLY=( $(compgen " + cg_kind + " -- \"${cur#*=}\") )\n";
+                            };
+                            out = out + "                    COMPREPLY=( \"${COMPREPLY[@]/#/--" + lname + "=}\" )\n";
+                            out = out + "                    return 0 ;;\n";
+                            li = li + 1;
+                        };
+                    } else if (is_bool_fl and .len(a.long_name) > 0) {
                         if (not has_eq_cases) {
                             out = out + "            case \"$cur\" in\n";
                             has_eq_cases = true;
                         };
-                        out = out + "                --" + lname + "=*)\n";
-                        if (.len(a.possible_values) > 0) {
-                            out = out + "                    local IFS=$'\\n'\n";
-                            out = out + "                    COMPREPLY=( $(compgen -W " + comp_join_nl_bash([bor]a.possible_values) + " -- \"${cur#*=}\") )\n";
-                        } else {
-                            out = out + "                    COMPREPLY=( $(compgen " + cg_kind + " -- \"${cur#*=}\") )\n";
-                        };
-                        out = out + "                    COMPREPLY=( \"${COMPREPLY[@]/#/--" + lname + "=}\" )\n";
+                        out = out + "                --" + a.long_name + "=*)\n";
+                        out = out + "                    COMPREPLY=( $(compgen -W 'true false' -- \"${cur#*=}\") )\n";
+                        out = out + "                    COMPREPLY=( \"${COMPREPLY[@]/#/--" + a.long_name + "=}\" )\n";
                         out = out + "                    return 0 ;;\n";
-                        li = li + 1;
                     };
                 };
                 ai = ai + 1;
             };
             if (has_eq_cases) { out = out + "            esac\n"; };
 
-            // Previous option token value completion (short + long + aliases, glob-quoted).
+            // Previous option token value completion.
             var[mut] has_prev_cases: bol = false;
             ai = 0;
             while (ai < en) {
                 var a: Arg = eff[ai];
+                var vis_pvs: vec[str] = collect_visible_value_candidates([bor]a);
                 var cg_kind: str = comp_bash_compgen_kind([bor]a);
-                if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_opt) and (.len(a.possible_values) > 0 or .len(cg_kind) > 0)) {
+                if (comp_arg_visible([bor]a) and arg_kind_eq([bor]a.kind, [bor]k_opt) and (.len(vis_pvs) > 0 or .len(cg_kind) > 0)) {
                     var fls: vec[str] = comp_arg_all_flags([bor]a);
                     if (.len(fls) > 0) {
                         var[mut] pat: str = "";
@@ -481,9 +1022,9 @@ fun emit_bash(cmd[bor]: Command): str = {
                             has_prev_cases = true;
                         };
                         out = out + "                " + pat + ")\n";
-                        if (.len(a.possible_values) > 0) {
+                        if (.len(vis_pvs) > 0) {
                             out = out + "                    local IFS=$'\\n'\n";
-                            out = out + "                    COMPREPLY=( $(compgen -W " + comp_join_nl_bash([bor]a.possible_values) + " -- \"$cur\") )\n";
+                            out = out + "                    COMPREPLY=( $(compgen -W " + comp_join_nl_bash([bor]vis_pvs) + " -- \"$cur\") )\n";
                         } else {
                             out = out + "                    COMPREPLY=( $(compgen " + cg_kind + " -- \"$cur\") )\n";
                         };
@@ -503,14 +1044,15 @@ fun emit_bash(cmd[bor]: Command): str = {
             ai = 0;
             while (ai < en) {
                 var a: Arg = eff[ai];
-                if (not a.hidden) {
+                if (comp_arg_visible([bor]a)) {
                     if (arg_kind_eq([bor]a.kind, [bor]k_pos)) {
                         if (comp_is_dir_hint([bor]a)) { has_dir_pos = true; }
                         else if (comp_is_cmd_hint([bor]a)) { has_cmd_pos = true; }
                         else if (comp_is_file_like([bor]a)) { has_path_pos = true; };
+                        var vis_pvs: vec[str] = collect_visible_value_candidates([bor]a);
                         var[mut] pi: int = 0;
-                        while (pi < .len(a.possible_values)) {
-                            pos_words.push(a.possible_values[pi]);
+                        while (pi < .len(vis_pvs)) {
+                            pos_words.push(vis_pvs[pi]);
                             pi = pi + 1;
                         };
                     } else {
@@ -540,7 +1082,7 @@ fun emit_bash(cmd[bor]: Command): str = {
             while (ci < .len(cids)) {
                 var child: CommandNode = cmd.nodes[cids[ci]];
                 if (child.name == "help") { has_help_sub = true; };
-                if (not child.hidden) {
+                if (comp_child_visible([bor]child)) {
                     vis_children = vis_children + 1;
                     pos_words.push(child.name);
                     var[mut] cal_i: int = 0;
@@ -584,15 +1126,32 @@ fun emit_bash(cmd[bor]: Command): str = {
     return out;
 };
 
-// Zsh completion emitter.
+// Zsh completion emitter with PossibleValue ((value\:desc)) descriptions and exclusions.
 fun zsh_value_action(a[bor]: Arg): str = {
     var vname: str = comp_escape_zsh_desc(help_value_placeholder(a));
-    if (.len(a.possible_values) > 0) {
+    if (arg_has_rich_pv_help(a)) {
+        var[mut] entries: str = "";
+        var[mut] i: int = 0;
+        while (i < .len(a.rich_possible_values)) {
+            var pv: PossibleValue = a.rich_possible_values[i];
+            if (not pv.hidden) {
+                if (.len(entries) > 0) { entries = entries + " "; };
+                entries = entries + comp_escape_zsh_choice(pv.name);
+                if (.len(pv.help_text) > 0) {
+                    entries = entries + "\\:" + comp_escape_zsh_choice(pv.help_text);
+                };
+            };
+            i = i + 1;
+        };
+        return ":" + vname + ":((" + entries + "))";
+    };
+    var vis_pvs: vec[str] = collect_visible_value_candidates(a);
+    if (.len(vis_pvs) > 0) {
         var[mut] choices: str = "";
         var[mut] i: int = 0;
-        while (i < .len(a.possible_values)) {
+        while (i < .len(vis_pvs)) {
             if (i > 0) { choices = choices + " "; };
-            choices = choices + comp_escape_zsh_choice(a.possible_values[i]);
+            choices = choices + comp_escape_zsh_choice(vis_pvs[i]);
             i = i + 1;
         };
         return ":" + vname + ":(" + choices + ")";
@@ -614,7 +1173,7 @@ fun zsh_excl_prefix(eff[bor]: vec[Arg], node[bor]: CommandNode, a[bor]: Arg): st
     var k_cnt: ArgKind = ArgKind::Count;
     var k_pos: ArgKind = ArgKind::Positional;
     var[mut] excls: vec[str] = {};
-    if (not a.multiple and not arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
+    if (not a.multiple and not a.override_self and not arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
         var own: vec[str] = comp_arg_all_flags(a);
         var[mut] i: int = 0;
         while (i < .len(own)) {
@@ -651,7 +1210,7 @@ fun zsh_excl_prefix(eff[bor]: vec[Arg], node[bor]: CommandNode, a[bor]: Arg): st
         var tid: str = conflict_ids[ci];
         ei = 0;
         while (ei < .len(eff)) {
-            if (eff[ei].id == tid and not eff[ei].hidden and not arg_kind_eq([bor]eff[ei].kind, [bor]k_pos)) {
+            if (eff[ei].id == tid and comp_arg_visible([bor]eff[ei]) and not arg_kind_eq([bor]eff[ei].kind, [bor]k_pos)) {
                 var tfls: vec[str] = comp_arg_all_flags([bor]eff[ei]);
                 var[mut] ti: int = 0;
                 while (ti < .len(tfls)) {
@@ -689,7 +1248,7 @@ fun emit_zsh(cmd[bor]: Command): str = {
             var eff: vec[Arg] = cmd_effective_args(cmd, nid);
             var en: int = .len(eff);
             var has_children: bol = has_visible_children(cmd, nid, false);
-            var has_ver: bol = .len(node.version_text) > 0 and not node.disable_version_flag;
+            var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
 
             out = out + fn_name + "() {\n";
             if (has_children) {
@@ -701,11 +1260,11 @@ fun emit_zsh(cmd[bor]: Command): str = {
             var[mut] ai: int = 0;
             while (ai < en) {
                 var a: Arg = eff[ai];
-                if (not a.hidden and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+                if (comp_arg_visible([bor]a) and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
                     var desc: str = comp_escape_zsh_desc(a.help_text);
                     var excl: str = zsh_excl_prefix([bor]eff, [bor]node, [bor]a);
                     var[mut] rep: str = "";
-                    if (a.multiple or arg_kind_eq([bor]a.kind, [bor]k_cnt)) { rep = "*"; };
+                    if (a.multiple or a.override_self or arg_kind_eq([bor]a.kind, [bor]k_cnt)) { rep = "*"; };
                     var[mut] act: str = "";
                     if (arg_kind_eq([bor]a.kind, [bor]k_opt)) { act = zsh_value_action([bor]a); };
                     if (.len(a.short_name) > 0) {
@@ -753,11 +1312,10 @@ fun emit_zsh(cmd[bor]: Command): str = {
                 specs.push("'(-V --version)--version[Print version]'");
             };
 
-            // Emit visible positionals; add subcommand state specs when visible children exist.
             ai = 0;
             while (ai < en) {
                 var a: Arg = eff[ai];
-                if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+                if (comp_arg_visible([bor]a) and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
                     var act: str = zsh_value_action([bor]a);
                     if (a.multiple or a.max_args == 0 - 1) {
                         specs.push("'*" + act + "'");
@@ -797,7 +1355,7 @@ fun emit_zsh(cmd[bor]: Command): str = {
                 while (ci < .len(cids)) {
                     var child: CommandNode = cmd.nodes[cids[ci]];
                     if (child.name == "help") { has_help_sub = true; };
-                    if (not child.hidden) {
+                    if (comp_child_visible([bor]child)) {
                         var cdesc: str = comp_escape_zsh_desc(child.about_text);
                         out = out + "        '" + comp_escape_sq(child.name) + ":" + cdesc + "'\n";
                         var[mut] cal_i: int = 0;
@@ -822,7 +1380,7 @@ fun emit_zsh(cmd[bor]: Command): str = {
                 while (ci < .len(cids)) {
                     var cid: int = cids[ci];
                     var child: CommandNode = cmd.nodes[cid];
-                    if (not child.hidden) {
+                    if (comp_child_visible([bor]child)) {
                         var[mut] pat: str = child.name;
                         var[mut] cal_i: int = 0;
                         while (cal_i < .len(child.aliases)) {
@@ -854,7 +1412,7 @@ fun emit_zsh(cmd[bor]: Command): str = {
     return out;
 };
 
-// Fish completion emitter.
+// Fish completion emitter with PossibleValue val\tdesc descriptions.
 fun fish_node_condition(cmd[bor]: Command, nid: int): str = {
     var node: CommandNode = cmd.nodes[nid];
     var has_children: bol = has_visible_children(cmd, nid, false);
@@ -884,7 +1442,7 @@ fun fish_node_condition(cmd[bor]: Command, nid: int): str = {
         while (ci < .len(node.child_ids)) {
             var ch: CommandNode = cmd.nodes[node.child_ids[ci]];
             if (ch.name == "help") { has_help_sub = true; };
-            if (not ch.hidden) {
+            if (comp_child_visible([bor]ch)) {
                 cnames.push(ch.name);
                 var[mut] k: int = 0;
                 while (k < .len(ch.aliases)) {
@@ -900,9 +1458,30 @@ fun fish_node_condition(cmd[bor]: Command, nid: int): str = {
     return cond;
 };
 
+fun fish_join_rich_pv_args(a[bor]: Arg): str = {
+    var[mut] items: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(a.rich_possible_values)) {
+        var pv: PossibleValue = a.rich_possible_values[i];
+        if (not pv.hidden) {
+            var[mut] item: str = comp_escape_fish_arg_item(pv.name);
+            if (.len(pv.help_text) > 0) {
+                item = item + "\\t" + comp_escape_fish_arg_item(pv.help_text);
+            };
+            items.push(item);
+        };
+        i = i + 1;
+    };
+    return std::strn::join(items, " ");
+};
+
 fun fish_opt_value_flags(a[bor]: Arg): str = {
-    if (.len(a.possible_values) > 0) {
-        return " -f -a '" + comp_escape_fish_sq(std::strn::join(a.possible_values, " ")) + "'";
+    if (arg_has_rich_pv_help(a)) {
+        return " -f -a '" + fish_join_rich_pv_args(a) + "'";
+    };
+    var vis_pvs: vec[str] = collect_visible_value_candidates(a);
+    if (.len(vis_pvs) > 0) {
+        return " -f -a '" + comp_escape_fish_sq(std::strn::join(vis_pvs, " ")) + "'";
     };
     if (comp_is_dir_hint(a)) { return " -f -a '(__fish_complete_directories)'"; };
     if (comp_is_cmd_hint(a)) { return " -f -a '(__fish_complete_command)'"; };
@@ -924,11 +1503,11 @@ fun emit_fish(cmd[bor]: Command): str = {
         if (not comp_node_is_hidden(cmd, nid)) {
             var node: CommandNode = cmd.nodes[nid];
             var cond: str = fish_node_condition(cmd, nid);
-            var has_ver: bol = .len(node.version_text) > 0 and not node.disable_version_flag;
+            var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
             var[mut] cond_arg: str = "";
             if (.len(cond) > 0) { cond_arg = " -n '" + comp_escape_fish_sq(cond) + "'"; };
 
-            // Visible subcommand entries (primary name + aliases).
+            // Visible non-deprecated subcommand entries (primary name + aliases).
             var cids: vec[int] = node.child_ids;
             var[mut] has_help_sub: bol = false;
             var[mut] vis_children: int = 0;
@@ -936,7 +1515,7 @@ fun emit_fish(cmd[bor]: Command): str = {
             while (ci < .len(cids)) {
                 var child: CommandNode = cmd.nodes[cids[ci]];
                 if (child.name == "help") { has_help_sub = true; };
-                if (not child.hidden) {
+                if (comp_child_visible([bor]child)) {
                     vis_children = vis_children + 1;
                     var cdesc: str = comp_escape_fish_sq(child.about_text);
                     out = out + "complete -c " + qroot + " -f" + cond_arg + " -a '" + comp_escape_fish_sq(child.name) + "'";
@@ -956,31 +1535,37 @@ fun emit_fish(cmd[bor]: Command): str = {
                 out = out + "complete -c " + qroot + " -f" + cond_arg + " -a 'help' -d 'Print help for a subcommand'\n";
             };
 
-            // Visible flags, options, aliases, and positionals.
+            // Visible non-deprecated flags, options, aliases, and positionals.
             var eff: vec[Arg] = cmd_effective_args(cmd, nid);
             var[mut] ai: int = 0;
             while (ai < .len(eff)) {
                 var a: Arg = eff[ai];
-                if (not a.hidden) {
+                if (comp_arg_visible([bor]a)) {
                     var desc: str = comp_escape_fish_sq(a.help_text);
                     if (arg_kind_eq([bor]a.kind, [bor]k_pos)) {
-                        if (.len(a.possible_values) > 0) {
-                            var words: str = comp_escape_fish_sq(std::strn::join(a.possible_values, " "));
-                            out = out + "complete -c " + qroot + " -f" + cond_arg + " -a '" + words + "'";
-                            if (.len(desc) > 0) { out = out + " -d '" + desc + "'"; };
-                            out = out + "\n";
-                        } else if (comp_is_dir_hint([bor]a)) {
-                            out = out + "complete -c " + qroot + " -f" + cond_arg + " -a '(__fish_complete_directories)'";
-                            if (.len(desc) > 0) { out = out + " -d '" + desc + "'"; };
-                            out = out + "\n";
-                        } else if (comp_is_cmd_hint([bor]a)) {
-                            out = out + "complete -c " + qroot + " -f" + cond_arg + " -a '(__fish_complete_command)'";
-                            if (.len(desc) > 0) { out = out + " -d '" + desc + "'"; };
-                            out = out + "\n";
-                        } else if (comp_is_file_like([bor]a)) {
-                            out = out + "complete -c " + qroot + " -F" + cond_arg;
-                            if (.len(desc) > 0) { out = out + " -d '" + desc + "'"; };
-                            out = out + "\n";
+                        if (arg_has_rich_pv_help([bor]a)) {
+                            var line: str = "complete -c " + qroot + " -f" + cond_arg + " -a '" + fish_join_rich_pv_args([bor]a) + "'";
+                            if (.len(desc) > 0) { out = out + line + " -d '" + desc + "'\n"; } else { out = out + line + "\n"; };
+                        } else {
+                            var vis_pvs: vec[str] = collect_visible_value_candidates([bor]a);
+                            if (.len(vis_pvs) > 0) {
+                                var words: str = comp_escape_fish_sq(std::strn::join(vis_pvs, " "));
+                                out = out + "complete -c " + qroot + " -f" + cond_arg + " -a '" + words + "'";
+                                if (.len(desc) > 0) { out = out + " -d '" + desc + "'"; };
+                                out = out + "\n";
+                            } else if (comp_is_dir_hint([bor]a)) {
+                                out = out + "complete -c " + qroot + " -f" + cond_arg + " -a '(__fish_complete_directories)'";
+                                if (.len(desc) > 0) { out = out + " -d '" + desc + "'"; };
+                                out = out + "\n";
+                            } else if (comp_is_cmd_hint([bor]a)) {
+                                out = out + "complete -c " + qroot + " -f" + cond_arg + " -a '(__fish_complete_command)'";
+                                if (.len(desc) > 0) { out = out + " -d '" + desc + "'"; };
+                                out = out + "\n";
+                            } else if (comp_is_file_like([bor]a)) {
+                                out = out + "complete -c " + qroot + " -F" + cond_arg;
+                                if (.len(desc) > 0) { out = out + " -d '" + desc + "'"; };
+                                out = out + "\n";
+                            };
                         };
                     } else {
                         var is_opt: bol = arg_kind_eq([bor]a.kind, [bor]k_opt);
@@ -1036,7 +1621,7 @@ fun emit_fish(cmd[bor]: Command): str = {
     return out;
 };
 
-// Oslo Lua completion emitter.
+// Oslo Lua completion emitter with structured PossibleValue descriptions.
 fun emit_lua_str_list(items[bor]: vec[str]): str = {
     var[mut] out: str = "{ ";
     var[mut] i: int = 0;
@@ -1048,13 +1633,33 @@ fun emit_lua_str_list(items[bor]: vec[str]): str = {
     return out + " }";
 };
 
+fun emit_lua_pv_details(pvs[bor]: vec[PossibleValue]): str = {
+    var[mut] out: str = "{ ";
+    var[mut] first: bol = true;
+    var[mut] i: int = 0;
+    while (i < .len(pvs)) {
+        var pv: PossibleValue = pvs[i];
+        if (not pv.hidden) {
+            if (not first) { out = out + ", "; };
+            first = false;
+            out = out + "{ name = \"" + comp_escape_lua(pv.name) + "\"";
+            if (.len(pv.help_text) > 0) {
+                out = out + ", help = \"" + comp_escape_lua(pv.help_text) + "\"";
+            };
+            out = out + " }";
+        };
+        i = i + 1;
+    };
+    return out + " }";
+};
+
 fun emit_oslo_node(cmd[bor]: Command, nid: int, depth: int): str = {
     if (depth > 32 or nid < 0 or nid >= .len(cmd.nodes)) { return "{}"; };
     var node: CommandNode = cmd.nodes[nid];
     var ind: str = std::strn::repeat("  ", depth);
     var ind1: str = std::strn::repeat("  ", depth + 1);
     var ind2: str = std::strn::repeat("  ", depth + 2);
-    var has_ver: bol = .len(node.version_text) > 0 and not node.disable_version_flag;
+    var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
     var[mut] out: str = "{\n";
     out = out + ind1 + "about = \"" + comp_escape_lua(node.about_text) + "\",\n";
     if (.len(node.version_text) > 0) {
@@ -1068,7 +1673,7 @@ fun emit_oslo_node(cmd[bor]: Command, nid: int, depth: int): str = {
     var[mut] ai: int = 0;
     while (ai < .len(eff)) {
         var a: Arg = eff[ai];
-        if (not a.hidden) {
+        if (comp_arg_visible([bor]a)) {
             out = out + ind2 + "{ id = \"" + comp_escape_lua(a.id) + "\", kind = \"" + comp_arg_kind_name([bor]a.kind) + "\"";
             if (.len(a.short_name) > 0) { out = out + ", short = \"" + comp_escape_lua(a.short_name) + "\""; };
             if (.len(a.long_name) > 0) { out = out + ", long = \"" + comp_escape_lua(a.long_name) + "\""; };
@@ -1084,7 +1689,11 @@ fun emit_oslo_node(cmd[bor]: Command, nid: int, depth: int): str = {
             if (.len(a.env_var) > 0) { out = out + ", env_var = \"" + comp_escape_lua(a.env_var) + "\""; };
             if (a.has_default) { out = out + ", default_value = \"" + comp_escape_lua(a.default_value) + "\""; };
             if (a.has_default_missing) { out = out + ", default_missing_value = \"" + comp_escape_lua(a.default_missing_val) + "\""; };
-            if (.len(a.possible_values) > 0) { out = out + ", possible_values = " + emit_lua_str_list([bor]a.possible_values); };
+            var vis_pvs: vec[str] = collect_visible_value_candidates([bor]a);
+            if (.len(vis_pvs) > 0) { out = out + ", possible_values = " + emit_lua_str_list([bor]vis_pvs); };
+            if (arg_has_rich_pv_help([bor]a)) {
+                out = out + ", possible_value_details = " + emit_lua_pv_details([bor]a.rich_possible_values);
+            };
             if (.len(a.help_text) > 0) { out = out + ", help = \"" + comp_escape_lua(a.help_text) + "\""; };
             out = out + " },\n";
         };
@@ -1106,7 +1715,7 @@ fun emit_oslo_node(cmd[bor]: Command, nid: int, depth: int): str = {
         var[mut] ci: int = 0;
         while (ci < .len(cids)) {
             var cid: int = cids[ci];
-            if (not cmd.nodes[cid].hidden) {
+            if (comp_child_visible([bor]cmd.nodes[cid])) {
                 var cname: str = cmd.nodes[cid].name;
                 out = out + ind2 + "[\"" + comp_escape_lua(cname) + "\"] = " + emit_oslo_node(cmd, cid, depth + 2) + ",\n";
             };

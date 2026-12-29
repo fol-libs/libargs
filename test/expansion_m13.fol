@@ -1,0 +1,213 @@
+// Unit tests for M13: dynamic complete_argv, cmd_with_completion_subcommand, upgraded shells, and manpages.
+
+fun cand_has_val(cs[bor]: vec[libargs::CompletionCandidate], v: str): bol = {
+    var[mut] i: int = 0;
+    while (i < .len(cs)) {
+        if (cs[i].value == v) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+fun cand_desc_for(cs[bor]: vec[libargs::CompletionCandidate], v: str): str = {
+    var[mut] i: int = 0;
+    while (i < .len(cs)) {
+        if (cs[i].value == v) { return cs[i].description; };
+        i = i + 1;
+    };
+    return "";
+};
+
+fun cand_has_hint(cs[bor]: vec[libargs::CompletionCandidate], h: libargs::ValueHint): bol = {
+    var[mut] i: int = 0;
+    while (i < .len(cs)) {
+        if (libargs::value_hint_eq([bor]cs[i].hint, [bor]h)) { return true; };
+        i = i + 1;
+    };
+    return false;
+};
+
+fun build_m13_cmd(): libargs::Command = {
+    var base: libargs::Command = libargs::cmd_new("kctl")
+    .with_version("1.4.0")
+    .long_version("1.4.0 (rev 99)")
+    .about("Cluster control CLI")
+    .traverse_children(true)
+    .command_group("work", "Workload Commands")
+    .persistent_arg(libargs::flag("verbose").short("v").count(true).help("Increase verbosity"))
+    .arg(libargs::flag("root-trace").help("Enable root tracing"))
+    .arg(libargs::flag("no-cache").set_false(true).help("Disable local cache"))
+    .arg(libargs::option("host").display_order(2).help_heading("Network Options").help("Server host"))
+    .arg(libargs::option("port").display_order(1).help_heading("Network Options").help("Server port"))
+    .arg(libargs::flag("old-flag").deprecated("use --verbose").help("Legacy flag"))
+    .arg(libargs::flag("secret-flag").hidden(true).help("Secret"))
+    .subcommand(libargs::cmd_new("deploy").group("work").alias("dep").about("Deploy workloads")
+        .arg(libargs::option("format").short("f").ignore_case(true).override_self(true)
+            .possible_value(libargs::possible_val("json").help("Emit compact JSON"))
+            .possible_value(libargs::possible_val("yaml").help("Emit YAML doc"))
+            .possible_value(libargs::possible_val("raw").hidden(true))
+            .help("Output format"))
+        .arg(libargs::option("outdir").short("d").value_hint(libargs::ValueHint::DirPath).help("Output dir"))
+        .arg(libargs::option("tags").num_args(1, 0 - 1).value_terminator(";").help("Resource tags"))
+        .arg(libargs::flag("fast").conflicts_with("safe").help("Fast mode"))
+        .arg(libargs::flag("safe").help("Safe mode"))
+        .arg(libargs::flag("reset").exclusive(true).help("Reset everything"))
+        .arg(libargs::flag("json-only").help("JSON only"))
+        .arg(libargs::flag("yaml-only").help("YAML only"))
+        .arg_group(libargs::group_new("out_mode").args({ "json-only", "yaml-only" }))
+        .arg(libargs::flag("color").negatable(true).help("Colorized logs"))
+        .arg(libargs::positional("target").num_args(0, 2).value_hint(libargs::ValueHint::FilePath).help("Manifest file"))
+        .arg(libargs::positional("extra").multiple(true).last(true).value_hint(libargs::ValueHint::CommandName).help("Post-dash command")))
+    .subcommand(libargs::cmd_new("status").about("Show status"))
+    .subcommand(libargs::cmd_new("legacy-sub").deprecated("use status").about("Old status"))
+    .subcommand(libargs::cmd_new("internal-sub").hidden(true).about("Hidden sub"));
+    return libargs::cmd_with_completion_subcommand(base);
+};
+
+pro[] run_expansion_m13_tests(): int = {
+    var[mut] bad: int = 0;
+    var cmd: libargs::Command = build_m13_cmd();
+
+    // 1. cmd_with_completion_subcommand passes validate_spec, parses, and completes shells.
+    var spec_issues: vec[libargs::SpecIssue] = libargs::validate_spec([bor]cmd);
+    var comp_words: vec[str] = { "completion", "" };
+    var comp_cands: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]comp_words, 1);
+    var comp_argv: vec[str] = { "completion", "zsh" };
+    var empty_env: vec[libargs::EnvPair] = {};
+    var[mut] comp_parse_ok: bol = false;
+    when (libargs::parse_argv([bor]cmd, [bor]comp_argv, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            when (m.subcommand_matches()) {
+                on (cm) { comp_parse_ok = cm.get_str_or("shell", "") == "zsh"; }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("M13 cmd_with_completion_subcommand validates, parses, and completes all 4 shells with descriptions",
+        .len(spec_issues) == 0
+        and comp_parse_ok
+        and cand_has_val([bor]comp_cands, "bash")
+        and cand_has_val([bor]comp_cands, "zsh")
+        and cand_has_val([bor]comp_cands, "fish")
+        and cand_has_val([bor]comp_cands, "oslo")
+        and cand_desc_for([bor]comp_cands, "zsh") == "Generate Zsh completions");
+
+    // 2. complete_argv: root subcommands, alias matching, hidden/deprecated filtering, cursor clamping.
+    var w_root: vec[str] = { "" };
+    var c_root: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_root, 0);
+    var w_alias: vec[str] = { "de" };
+    var c_alias: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_alias, 0);
+    var c_clamp: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_root, 99);
+    bad = bad + expect_true("M13 complete_argv completes visible subcommands/aliases/help, skips hidden/deprecated, clamps cursor",
+        cand_has_val([bor]c_root, "deploy")
+        and cand_has_val([bor]c_root, "status")
+        and cand_has_val([bor]c_root, "completion")
+        and cand_has_val([bor]c_root, "help")
+        and not cand_has_val([bor]c_root, "legacy-sub")
+        and not cand_has_val([bor]c_root, "internal-sub")
+        and cand_has_val([bor]c_alias, "deploy")
+        and cand_has_val([bor]c_alias, "dep")
+        and .len(c_clamp) > 0);
+
+    // 3. complete_argv: attached --long=, -s=, pending option value, ignore_case, pv.hidden, ValueHint, value_terminator.
+    var w_eq_l: vec[str] = { "dep", "--format=J" };
+    var c_eq_l: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_eq_l, 1);
+    var w_eq_s: vec[str] = { "deploy", "-f=y" };
+    var c_eq_s: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_eq_s, 1);
+    var w_sep: vec[str] = { "deploy", "--format", "" };
+    var c_sep: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_sep, 2);
+    var w_hint: vec[str] = { "deploy", "--outdir", "" };
+    var c_hint: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_hint, 2);
+    var w_term: vec[str] = { "deploy", "--tags", "t1", ";", "" };
+    var c_term: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_term, 4);
+    bad = bad + expect_true("M13 complete_argv handles --opt=, -s=, separate values, ignore_case, pv.hidden, ValueHint, value_terminator",
+        .len(c_eq_l) == 1 and c_eq_l[0].value == "--format=json" and c_eq_l[0].description == "Emit compact JSON"
+        and .len(c_eq_s) == 1 and c_eq_s[0].value == "-f=yaml"
+        and cand_has_val([bor]c_sep, "json") and cand_has_val([bor]c_sep, "yaml") and not cand_has_val([bor]c_sep, "raw")
+        and .len(c_hint) == 1 and c_hint[0].value == "" and cand_has_hint([bor]c_hint, libargs::ValueHint::DirPath)
+        and cand_has_hint([bor]c_term, libargs::ValueHint::FilePath));
+
+    // 4. complete_argv: eligibility (used non-multiple, override_self/count, conflicts_with, exclusive, ArgGroup, traverse_children, negatable, -- & last).
+    var w_used: vec[str] = { "deploy", "--fast", "--json-only", "-v", "--format=json", "--" };
+    var w_fl: vec[str] = { "deploy", "--fast", "--json-only", "-v", "--format=json", "-" };
+    var c_fl: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_fl, 5);
+    var w_excl: vec[str] = { "deploy", "--reset", "--" };
+    var w_excl_fl: vec[str] = { "deploy", "--reset", "--f" };
+    var c_excl_fl: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_excl_fl, 2);
+    var w_after_dd: vec[str] = { "deploy", "--", "" };
+    var c_after_dd: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_after_dd, 2);
+    var w_after_dd2: vec[str] = { "deploy", "--", "cmd1", "" };
+    var c_after_dd2: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_after_dd2, 3);
+    var w_flag_eq: vec[str] = { "--no-cache=" };
+    var c_flag_eq: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_flag_eq, 0);
+    var w_flag_eq_t: vec[str] = { "deploy", "--color=t" };
+    var c_flag_eq_t: vec[libargs::CompletionCandidate] = libargs::complete_argv([bor]cmd, [bor]w_flag_eq_t, 1);
+    bad = bad + expect_true("M13 complete_argv filters used/conflicting/exclusive/group/deprecated flags, supports --flag=bool, traverse_children & last after --",
+        not cand_has_val([bor]c_fl, "--fast")
+        and not cand_has_val([bor]c_fl, "--safe")
+        and not cand_has_val([bor]c_fl, "--json-only")
+        and not cand_has_val([bor]c_fl, "--yaml-only")
+        and not cand_has_val([bor]c_fl, "--reset")
+        and not cand_has_val([bor]c_fl, "--old-flag")
+        and not cand_has_val([bor]c_fl, "--secret-flag")
+        and cand_has_val([bor]c_fl, "--verbose")
+        and cand_has_val([bor]c_fl, "--format")
+        and cand_has_val([bor]c_fl, "--root-trace")
+        and cand_has_val([bor]c_fl, "--no-color")
+        and .len(c_excl_fl) == 0
+        and cand_has_hint([bor]c_after_dd, libargs::ValueHint::CommandName)
+        and cand_has_hint([bor]c_after_dd2, libargs::ValueHint::CommandName)
+        and cand_has_val([bor]c_flag_eq, "--no-cache=true")
+        and cand_has_val([bor]c_flag_eq, "--no-cache=false")
+        and .len(c_flag_eq_t) == 1 and c_flag_eq_t[0].value == "--color=true"
+        and .len(w_used) == 6 and .len(w_excl) == 3);
+
+    // 5. Upgraded static shells: PossibleValue descriptions, pv.hidden, SetFalse, deprecated filtering across all 4 shells.
+    var bash_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Bash);
+    var zsh_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Zsh);
+    var fish_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Fish);
+    var oslo_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Oslo);
+    bad = bad + expect_true("M13 upgraded Bash/Zsh/Fish/Oslo emit PossibleValue descriptions, handle SetFalse, filter deprecated & pv.hidden",
+        std::strn::contains(bash_s, "--no-cache=*)")
+        and not std::strn::contains(bash_s, "old-flag")
+        and not std::strn::contains(bash_s, "legacy-sub")
+        and not std::strn::contains(bash_s, "raw")
+        and std::strn::contains(zsh_s, "((json\\:Emit\\ compact\\ JSON yaml\\:Emit\\ YAML\\ doc))")
+        and not std::strn::contains(zsh_s, "old-flag")
+        and not std::strn::contains(zsh_s, "legacy-sub")
+        and not std::strn::contains(zsh_s, "raw")
+        and std::strn::contains(fish_s, "-a 'json\\tEmit\\ compact\\ JSON yaml\\tEmit\\ YAML\\ doc'")
+        and std::strn::contains(fish_s, "-l no-cache -f")
+        and not std::strn::contains(fish_s, "old-flag")
+        and not std::strn::contains(fish_s, "legacy-sub")
+        and not std::strn::contains(fish_s, "raw")
+        and std::strn::contains(oslo_s, "kind = \"set_false\"")
+        and std::strn::contains(oslo_s, "possible_value_details = { { name = \"json\", help = \"Emit compact JSON\" }")
+        and not std::strn::contains(oslo_s, "old-flag")
+        and not std::strn::contains(oslo_s, "legacy-sub")
+        and not std::strn::contains(oslo_s, "\"raw\""));
+
+    // 6. Upgraded man(7): long_version in .TH, help_heading + display_order, GLOBAL OPTIONS, CommandGroup, PossibleValue help, deprecation notes.
+    var man_root: str = libargs::render_manpage([bor]cmd, 1);
+    var dep_id: int = libargs::cmd_find_child([bor]cmd, 0, "deploy");
+    var man_sub: str = libargs::render_manpage_for_cmd([bor]cmd, dep_id, 1);
+    var mp_port: int = std::strn::find(man_root, "\\-\\-port");
+    var mp_host: int = std::strn::find(man_root, "\\-\\-host");
+    bad = bad + expect_true("M13 manpage renders long_version, help_heading, display_order, GLOBAL OPTIONS, CommandGroup, PV help, deprecated",
+        std::strn::contains(man_root, "\"kctl 1.4.0 (rev 99)\"")
+        and std::strn::contains(man_root, ".SH NETWORK OPTIONS")
+        and mp_port >= 0 and mp_host >= 0 and mp_port < mp_host
+        and std::strn::contains(man_root, ".SH WORKLOAD COMMANDS")
+        and std::strn::contains(man_root, ".SH ADDITIONAL SUBCOMMANDS")
+        and std::strn::contains(man_root, "[deprecated: use \\-\\-verbose]")
+        and std::strn::contains(man_root, "[deprecated: use status]")
+        and not std::strn::contains(man_root, "secret\\-flag")
+        and not std::strn::contains(man_root, "internal\\-sub")
+        and std::strn::contains(man_sub, ".SH GLOBAL OPTIONS")
+        and std::strn::contains(man_sub, "Possible values:")
+        and std::strn::contains(man_sub, "\\fBjson\\fR: Emit compact JSON")
+        and not std::strn::contains(man_sub, "\\fBraw\\fR"));
+
+    return bad;
+};

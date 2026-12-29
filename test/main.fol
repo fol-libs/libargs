@@ -27,6 +27,7 @@ pro[] main(): int = {
     bad = bad + run_expansion_m10_tests();
     bad = bad + run_expansion_m11_tests();
     bad = bad + run_expansion_m12_tests();
+    bad = bad + run_expansion_m13_tests();
     var _f: str = std::io::echo_str("failures: " + std::fmt::int_to_str(bad));
     return bad;
 };

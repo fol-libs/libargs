@@ -1,4 +1,4 @@
-// Unix man(7) roff manpage generator from a Command specification.
+// Unix man(7) roff manpage generator with headings, Global Options, CommandGroups, and PossibleValue help.
 
 fun roff_escape(s: str): str = {
     var n: int = .len(s);
@@ -82,7 +82,8 @@ fun man_opt_header(a[bor]: Arg): str = {
 fun man_arg_body_nonempty(a[bor]: Arg): str = {
     var[mut] desc: str = a.long_help_text;
     if (.len(desc) == 0) { desc = a.help_text; };
-    var tags: vec[str] = help_meta_tags(a);
+    var empty_env: vec[EnvPair] = {};
+    var tags: vec[str] = help_meta_tags_with_env(a, true, [bor]empty_env);
     var[mut] i: int = 0;
     while (i < .len(tags)) {
         if (.len(desc) > 0) { desc = desc + " "; };
@@ -91,20 +92,73 @@ fun man_arg_body_nonempty(a[bor]: Arg): str = {
     };
     if (.len(desc) == 0) {
         var k_flag: ArgKind = ArgKind::Flag;
+        var k_sf: ArgKind = ArgKind::SetFalse;
         var k_cnt: ArgKind = ArgKind::Count;
-        if (arg_kind_eq([bor]a.kind, [bor]k_flag) or arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
+        if (arg_kind_eq([bor]a.kind, [bor]k_flag) or arg_kind_eq([bor]a.kind, [bor]k_sf) or arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
             desc = "Enable " + arg_label(a) + ".";
         } else {
             desc = "Specify " + arg_label(a) + ".";
         };
     };
-    return roff_escape(desc);
+    var[mut] out: str = roff_escape(desc);
+    if (arg_has_rich_pv_help(a)) {
+        out = out + "\n.RS\nPossible values:";
+        var[mut] pi: int = 0;
+        while (pi < .len(a.rich_possible_values)) {
+            var pv: PossibleValue = a.rich_possible_values[pi];
+            if (not pv.hidden) {
+                out = out + "\n.br\n\\fB" + roff_escape_inline(pv.name) + "\\fR";
+                if (.len(pv.help_text) > 0) {
+                    out = out + ": " + roff_escape(pv.help_text);
+                };
+            };
+            pi = pi + 1;
+        };
+        out = out + "\n.RE";
+    };
+    return out;
+};
+
+fun man_render_option_section(
+    heading: str,
+    args[bor]: vec[Arg],
+    include_help: bol,
+    disable_help_short: bol,
+    include_ver: bol,
+): str = {
+    var sorted: vec[Arg] = stable_sort_args(args);
+    if (.len(sorted) == 0 and not include_help and not include_ver) { return ""; };
+    var k_flag: ArgKind = ArgKind::Flag;
+    var[mut] out: str = ".SH " + roff_escape_inline(ascii_upper(heading)) + "\n";
+    var[mut] i: int = 0;
+    while (i < .len(sorted)) {
+        var a: Arg = sorted[i];
+        out = out + ".TP\n" + man_opt_header([bor]a) + "\n";
+        out = out + man_arg_body_nonempty([bor]a) + "\n";
+        if (a.negatable and arg_kind_eq([bor]a.kind, [bor]k_flag) and .len(a.long_name) > 0) {
+            out = out + ".TP\n\\fB\\-\\-no\\-" + roff_escape_inline(a.long_name) + "\\fR\n";
+            out = out + roff_escape(comp_negatable_desc([bor]a)) + "\n";
+        };
+        i = i + 1;
+    };
+    if (include_help) {
+        if (disable_help_short) {
+            out = out + ".TP\n\\fB\\-\\-help\\fR\nPrint help information.\n";
+        } else {
+            out = out + ".TP\n\\fB\\-h\\fR, \\fB\\-\\-help\\fR\nPrint help information.\n";
+        };
+    };
+    if (include_ver) {
+        out = out + ".TP\n\\fB\\-V\\fR, \\fB\\-\\-version\\fR\nPrint version information.\n";
+    };
+    return out;
 };
 
 fun man_collect_descendants(cmd[bor]: Command, cmd_id: int, depth: int): vec[int] = {
     var[mut] out: vec[int] = {};
     if (depth > 32 or cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return out; };
-    var cids: vec[int] = cmd.nodes[cmd_id].child_ids;
+    var raw_cids: vec[int] = cmd.nodes[cmd_id].child_ids;
+    var cids: vec[int] = stable_sort_child_ids(cmd, [bor]raw_cids);
     var[mut] i: int = 0;
     while (i < .len(cids)) {
         var cid: int = cids[i];
@@ -122,6 +176,55 @@ fun man_collect_descendants(cmd[bor]: Command, cmd_id: int, depth: int): vec[int
     return out;
 };
 
+fun man_render_subcmd_entries(cmd[bor]: Command, ids[bor]: vec[int]): str = {
+    var k_pos: ArgKind = ArgKind::Positional;
+    var k_flag: ArgKind = ArgKind::Flag;
+    var[mut] out: str = "";
+    var[mut] di: int = 0;
+    while (di < .len(ids)) {
+        var sid: int = ids[di];
+        var sub: CommandNode = cmd.nodes[sid];
+        out = out + ".TP\n.B " + roff_escape_inline(render_usage_plain(cmd, sid)) + "\n";
+        var[mut] sdesc: str = sub.long_about_text;
+        if (.len(sdesc) == 0) { sdesc = sub.about_text; };
+        if (.len(sub.deprecated_msg) > 0) {
+            var dnote: str = "[deprecated: " + sub.deprecated_msg + "]";
+            if (.len(sdesc) > 0) { sdesc = sdesc + " " + dnote; } else { sdesc = dnote; };
+        };
+        if (.len(sub.version_text) > 0) {
+            var vnote: str = "[version: " + sub.version_text + "]";
+            if (.len(sdesc) > 0) { sdesc = sdesc + " " + vnote; } else { sdesc = vnote; };
+        };
+        if (.len(sub.aliases) > 0) {
+            var anote: str = "[aliases: " + std::strn::join(sub.aliases, ", ") + "]";
+            if (.len(sdesc) > 0) { sdesc = sdesc + " " + anote; } else { sdesc = anote; };
+        };
+        if (.len(sdesc) == 0) { sdesc = "Run the " + sub.name + " subcommand."; };
+        out = out + roff_escape(sdesc) + "\n";
+        var sargs: vec[Arg] = stable_sort_args([bor]sub.args);
+        var[mut] sai: int = 0;
+        while (sai < .len(sargs)) {
+            var sa: Arg = sargs[sai];
+            if (not sa.hidden) {
+                if (arg_kind_eq([bor]sa.kind, [bor]k_pos)) {
+                    out = out + ".RS\n.TP\n.I " + roff_escape_inline(help_value_placeholder([bor]sa)) + "\n";
+                    out = out + man_arg_body_nonempty([bor]sa) + "\n.RE\n";
+                } else {
+                    out = out + ".RS\n.TP\n" + man_opt_header([bor]sa) + "\n";
+                    out = out + man_arg_body_nonempty([bor]sa) + "\n.RE\n";
+                    if (sa.negatable and arg_kind_eq([bor]sa.kind, [bor]k_flag) and .len(sa.long_name) > 0) {
+                        out = out + ".RS\n.TP\n\\fB\\-\\-no\\-" + roff_escape_inline(sa.long_name) + "\\fR\n";
+                        out = out + roff_escape(comp_negatable_desc([bor]sa)) + "\n.RE\n";
+                    };
+                };
+            };
+            sai = sai + 1;
+        };
+        di = di + 1;
+    };
+    return out;
+};
+
 // Render a complete Unix man(7) roff manpage for any Command node and section 1..9.
 fun[exp] render_manpage_for_cmd(cmd[bor]: Command, cmd_id: int, section: int): str = {
     if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
@@ -131,12 +234,13 @@ fun[exp] render_manpage_for_cmd(cmd[bor]: Command, cmd_id: int, section: int): s
     var full_name: str = cmd_full_path(cmd, cmd_id);
     var sec_s: str = std::fmt::int_to_str(sec);
     var k_pos: ArgKind = ArgKind::Positional;
-    var k_flag: ArgKind = ArgKind::Flag;
-    var has_ver: bol = .len(node.version_text) > 0 and not node.disable_version_flag;
+    var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
 
+    var[mut] th_ver: str = node.long_version_text;
+    if (.len(th_ver) == 0) { th_ver = node.version_text; };
     var[mut] ver_tag: str = roff_escape_inline(full_name);
-    if (.len(node.version_text) > 0) {
-        ver_tag = ver_tag + " " + roff_escape_inline(node.version_text);
+    if (.len(th_ver) > 0) {
+        ver_tag = ver_tag + " " + roff_escape_inline(th_ver);
     };
 
     var[mut] out: str = ".TH \"" + roff_escape_inline(ascii_upper(full_name)) + "\" \"" + sec_s + "\" \"\" \"" + ver_tag + "\" \"" + roff_escape_inline(man_section_title(sec)) + "\"\n";
@@ -156,6 +260,10 @@ fun[exp] render_manpage_for_cmd(cmd[bor]: Command, cmd_id: int, section: int): s
     // DESCRIPTION.
     var[mut] desc: str = node.long_about_text;
     if (.len(desc) == 0) { desc = node.about_text; };
+    if (.len(node.deprecated_msg) > 0) {
+        var dnote: str = "[deprecated: " + node.deprecated_msg + "]";
+        if (.len(desc) > 0) { desc = desc + "\n" + dnote; } else { desc = dnote; };
+    };
     if (.len(node.aliases) > 0) {
         var al_note: str = "Aliases: " + std::strn::join(node.aliases, ", ") + ".";
         if (.len(desc) > 0) { desc = desc + "\n" + al_note; } else { desc = al_note; };
@@ -165,101 +273,124 @@ fun[exp] render_manpage_for_cmd(cmd[bor]: Command, cmd_id: int, section: int): s
         out = out + roff_escape(desc) + "\n";
     };
 
-    // ARGUMENTS (positionals).
+    // ARGUMENTS (positionals sorted by display_order).
     var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
-    var[mut] has_pos: bol = false;
+    var local_cnt: int = .len(node.args);
+    var[mut] pos_args: vec[Arg] = {};
     var[mut] i: int = 0;
     while (i < .len(eff)) {
-        if (not eff[i].hidden and arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) { has_pos = true; };
+        if (not eff[i].hidden and arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
+            pos_args.push(eff[i]);
+        };
         i = i + 1;
     };
-    if (has_pos) {
+    var sorted_pos: vec[Arg] = stable_sort_args([bor]pos_args);
+    if (.len(sorted_pos) > 0) {
         out = out + ".SH ARGUMENTS\n";
         i = 0;
-        while (i < .len(eff)) {
-            var a: Arg = eff[i];
-            if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
-                out = out + ".TP\n.I " + roff_escape_inline(help_value_placeholder([bor]a)) + "\n";
-                out = out + man_arg_body_nonempty([bor]a) + "\n";
-            };
+        while (i < .len(sorted_pos)) {
+            var a: Arg = sorted_pos[i];
+            out = out + ".TP\n.I " + roff_escape_inline(help_value_placeholder([bor]a)) + "\n";
+            out = out + man_arg_body_nonempty([bor]a) + "\n";
             i = i + 1;
         };
     };
 
-    // OPTIONS (flags/options + auto help/version).
-    var[mut] has_opts: bol = not node.disable_help_flag or has_ver;
+    // Categorized OPTIONS, custom help_heading sections, and GLOBAL OPTIONS on subcommands.
+    var[mut] local_opts: vec[Arg] = {};
+    var[mut] global_opts: vec[Arg] = {};
+    var[mut] custom_heads: vec[str] = {};
     i = 0;
     while (i < .len(eff)) {
-        if (not eff[i].hidden and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) { has_opts = true; };
+        var a: Arg = eff[i];
+        if (not a.hidden and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            if (.len(a.help_heading) > 0) {
+                if (not str_vec_contains([bor]custom_heads, a.help_heading)) {
+                    custom_heads.push(a.help_heading);
+                };
+            } else if (cmd_id > 0 and i >= local_cnt) {
+                global_opts.push(a);
+            } else {
+                local_opts.push(a);
+            };
+        };
         i = i + 1;
     };
-    if (has_opts) {
-        out = out + ".SH OPTIONS\n";
+    out = out + man_render_option_section("OPTIONS", [bor]local_opts, not node.disable_help_flag, node.disable_help_short, has_ver);
+
+    var[mut] hi: int = 0;
+    while (hi < .len(custom_heads)) {
+        var htitle: str = custom_heads[hi];
+        var[mut] hargs: vec[Arg] = {};
         i = 0;
         while (i < .len(eff)) {
-            var a: Arg = eff[i];
-            if (not a.hidden and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
-                out = out + ".TP\n" + man_opt_header([bor]a) + "\n";
-                out = out + man_arg_body_nonempty([bor]a) + "\n";
-                if (a.negatable and arg_kind_eq([bor]a.kind, [bor]k_flag) and .len(a.long_name) > 0) {
-                    out = out + ".TP\n\\fB\\-\\-no\\-" + roff_escape_inline(a.long_name) + "\\fR\n";
-                    out = out + roff_escape(comp_negatable_desc([bor]a)) + "\n";
+            if (not eff[i].hidden and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos) and eff[i].help_heading == htitle) {
+                hargs.push(eff[i]);
+            };
+            i = i + 1;
+        };
+        out = out + man_render_option_section(htitle, [bor]hargs, false, false, false);
+        hi = hi + 1;
+    };
+
+    if (.len(global_opts) > 0) {
+        out = out + man_render_option_section("GLOBAL OPTIONS", [bor]global_opts, false, false, false);
+    };
+
+    // Categorized SUBCOMMANDS by CommandGroup, plus ungrouped descendants.
+    var desc_ids: vec[int] = man_collect_descendants(cmd, cmd_id, 0);
+    if (.len(desc_ids) > 0) {
+        var sorted_direct: vec[int] = stable_sort_child_ids(cmd, [bor]node.child_ids);
+        var[mut] grouped_any: bol = false;
+        var[mut] cgi: int = 0;
+        while (cgi < .len(node.command_groups)) {
+            var cg: CommandGroup = node.command_groups[cgi];
+            var[mut] g_ids: vec[int] = {};
+            i = 0;
+            while (i < .len(sorted_direct)) {
+                var cid: int = sorted_direct[i];
+                if (not cmd.nodes[cid].hidden and cmd.nodes[cid].group_id == cg.id) {
+                    g_ids.push(cid);
+                    var sub_d: vec[int] = man_collect_descendants(cmd, cid, 1);
+                    var[mut] k: int = 0;
+                    while (k < .len(sub_d)) {
+                        g_ids.push(sub_d[k]);
+                        k = k + 1;
+                    };
+                };
+                i = i + 1;
+            };
+            if (.len(g_ids) > 0) {
+                out = out + ".SH " + roff_escape_inline(ascii_upper(cg.title)) + "\n";
+                out = out + man_render_subcmd_entries(cmd, [bor]g_ids);
+                grouped_any = true;
+            };
+            cgi = cgi + 1;
+        };
+        var[mut] rem_ids: vec[int] = {};
+        i = 0;
+        while (i < .len(sorted_direct)) {
+            var cid: int = sorted_direct[i];
+            if (not cmd.nodes[cid].hidden) {
+                if (.len(cmd.nodes[cid].group_id) == 0 or not cmd_group_list_has_id([bor]node.command_groups, cmd.nodes[cid].group_id)) {
+                    rem_ids.push(cid);
+                    var sub_d: vec[int] = man_collect_descendants(cmd, cid, 1);
+                    var[mut] k: int = 0;
+                    while (k < .len(sub_d)) {
+                        rem_ids.push(sub_d[k]);
+                        k = k + 1;
+                    };
                 };
             };
             i = i + 1;
         };
-        if (not node.disable_help_flag) {
-            if (node.disable_help_short) {
-                out = out + ".TP\n\\fB\\-\\-help\\fR\nPrint help information.\n";
+        if (.len(rem_ids) > 0) {
+            if (grouped_any) {
+                out = out + ".SH ADDITIONAL SUBCOMMANDS\n";
             } else {
-                out = out + ".TP\n\\fB\\-h\\fR, \\fB\\-\\-help\\fR\nPrint help information.\n";
+                out = out + ".SH SUBCOMMANDS\n";
             };
-        };
-        if (has_ver) {
-            out = out + ".TP\n\\fB\\-V\\fR, \\fB\\-\\-version\\fR\nPrint version information.\n";
-        };
-    };
-
-    // SUBCOMMANDS (visible descendants of cmd_id, with aliases, positionals, options, and negatables).
-    var desc_ids: vec[int] = man_collect_descendants(cmd, cmd_id, 0);
-    if (.len(desc_ids) > 0) {
-        out = out + ".SH SUBCOMMANDS\n";
-        var[mut] di: int = 0;
-        while (di < .len(desc_ids)) {
-            var sid: int = desc_ids[di];
-            var sub: CommandNode = cmd.nodes[sid];
-            out = out + ".TP\n.B " + roff_escape_inline(render_usage_plain(cmd, sid)) + "\n";
-            var[mut] sdesc: str = sub.long_about_text;
-            if (.len(sdesc) == 0) { sdesc = sub.about_text; };
-            if (.len(sub.version_text) > 0) {
-                var vnote: str = "[version: " + sub.version_text + "]";
-                if (.len(sdesc) > 0) { sdesc = sdesc + " " + vnote; } else { sdesc = vnote; };
-            };
-            if (.len(sub.aliases) > 0) {
-                var anote: str = "[aliases: " + std::strn::join(sub.aliases, ", ") + "]";
-                if (.len(sdesc) > 0) { sdesc = sdesc + " " + anote; } else { sdesc = anote; };
-            };
-            if (.len(sdesc) == 0) { sdesc = "Run the " + sub.name + " subcommand."; };
-            out = out + roff_escape(sdesc) + "\n";
-            var[mut] sai: int = 0;
-            while (sai < .len(sub.args)) {
-                var sa: Arg = sub.args[sai];
-                if (not sa.hidden) {
-                    if (arg_kind_eq([bor]sa.kind, [bor]k_pos)) {
-                        out = out + ".RS\n.TP\n.I " + roff_escape_inline(help_value_placeholder([bor]sa)) + "\n";
-                        out = out + man_arg_body_nonempty([bor]sa) + "\n.RE\n";
-                    } else {
-                        out = out + ".RS\n.TP\n" + man_opt_header([bor]sa) + "\n";
-                        out = out + man_arg_body_nonempty([bor]sa) + "\n.RE\n";
-                        if (sa.negatable and arg_kind_eq([bor]sa.kind, [bor]k_flag) and .len(sa.long_name) > 0) {
-                            out = out + ".RS\n.TP\n\\fB\\-\\-no\\-" + roff_escape_inline(sa.long_name) + "\\fR\n";
-                            out = out + roff_escape(comp_negatable_desc([bor]sa)) + "\n.RE\n";
-                        };
-                    };
-                };
-                sai = sai + 1;
-            };
-            di = di + 1;
+            out = out + man_render_subcmd_entries(cmd, [bor]rem_ids);
         };
     };
 
@@ -278,12 +409,12 @@ fun[exp] render_manpage_for_cmd(cmd[bor]: Command, cmd_id: int, section: int): s
         var[mut] ai: int = 0;
         while (ai < .len(nargs)) {
             var a: Arg = nargs[ai];
-            if (not a.hidden and .len(a.env_var) > 0 and not str_vec_contains([bor]seen_env, a.env_var)) {
+            if (not a.hidden and not a.hide_env and .len(a.env_var) > 0 and not str_vec_contains([bor]seen_env, a.env_var)) {
                 seen_env.push(a.env_var);
                 env_block = env_block + ".TP\n.B " + roff_escape_inline(a.env_var) + "\n";
                 var[mut] edesc: str = a.help_text;
                 if (.len(edesc) == 0) { edesc = "Sets " + arg_label([bor]a) + "."; };
-                if (a.has_default) { edesc = edesc + " [default: " + a.default_value + "]"; };
+                if (a.has_default and not a.hide_default_value) { edesc = edesc + " [default: " + a.default_value + "]"; };
                 env_block = env_block + roff_escape(edesc) + "\n";
             };
             ai = ai + 1;
@@ -313,8 +444,10 @@ fun[exp] render_manpage_for_cmd(cmd[bor]: Command, cmd_id: int, section: int): s
     if (.len(node.author_text) > 0) {
         out = out + ".SH AUTHOR\n" + roff_escape(node.author_text) + "\n";
     };
-    if (.len(node.after_help_text) > 0) {
-        out = out + ".SH NOTES\n" + roff_escape(node.after_help_text) + "\n";
+    var[mut] notes: str = node.after_long_help_text;
+    if (.len(notes) == 0) { notes = node.after_help_text; };
+    if (.len(notes) > 0) {
+        out = out + ".SH NOTES\n" + roff_escape(notes) + "\n";
     };
 
     return out;
