@@ -1,0 +1,322 @@
+// Unit tests for M11: Clap v4 + Cobra parser engine and multi-candidate suggester.
+
+pro[] run_expansion_m11_tests(): int = {
+    var[mut] bad: int = 0;
+    var empty_env: vec[libargs::EnvPair] = {};
+
+    // 1. --flag=bool, SetFalse, -o=val, --version (long_version) vs -V (version).
+    var pflag_cmd: libargs::Command = libargs::cmd_new("pf")
+    .with_version("1.2.3")
+    .long_version("1.2.3 (commit abc123)")
+    .arg(libargs::flag("color"))
+    .arg(libargs::flag("cache").set_false(true).short("C"))
+    .arg(libargs::option("out").short("o"));
+
+    var a_ver_s: vec[str] = { "-V" };
+    var a_ver_l: vec[str] = { "--version" };
+    var a_pf_def: vec[str] = {};
+    var a_pf_cli: vec[str] = { "--color=0", "-C", "-o=result.txt" };
+    var a_pf_sf_t: vec[str] = { "--cache=true", "-oattached.txt" };
+    var a_pf_bad: vec[str] = { "--cache=nope" };
+    var[mut] pf_ok: bol = false;
+    when (libargs::parse_argv([bor]pflag_cmd, [bor]a_pf_def, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m0)) {
+            when (libargs::parse_argv([bor]pflag_cmd, [bor]a_pf_cli, [bor]empty_env)) {
+                is(libargs::ParseOutcome::Ok(m1)) {
+                    when (libargs::parse_argv([bor]pflag_cmd, [bor]a_pf_sf_t, [bor]empty_env)) {
+                        is(libargs::ParseOutcome::Ok(m2)) {
+                            pf_ok = m0.get_bool("cache") and (not m0.is_present("cache"))
+                            and (not m1.get_bool("color")) and m1.is_present("color")
+                            and (not m1.get_bool("cache")) and m1.is_present("cache")
+                            and m1.get_str_or("out", "") == "result.txt"
+                            and m2.get_bool("cache") and m2.get_str_or("out", "") == "attached.txt";
+                        }
+                        * { }
+                    };
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("M11 --flag=bool, SetFalse, -o=val, -ofile, and long_version vs short -V",
+        pf_ok
+        and outcome_version_text([bor]libargs::parse_argv([bor]pflag_cmd, [bor]a_ver_s, [bor]empty_env)) == "pf 1.2.3"
+        and outcome_version_text([bor]libargs::parse_argv([bor]pflag_cmd, [bor]a_ver_l, [bor]empty_env)) == "pf 1.2.3 (commit abc123)"
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]pflag_cmd, [bor]a_pf_bad, [bor]empty_env), libargs::ArgErrorKind::InvalidValue));
+
+    // 2. override_self, require_equals, value_terminator, last, allow_negative_numbers, ignore_case + PossibleValue alias.
+    var adv_cmd: libargs::Command = libargs::cmd_new("adv")
+    .arg(libargs::option("target").override_self(true).multiple(true))
+    .arg(libargs::option("cfg").short("c").require_equals(true))
+    .arg(libargs::option("items").num_args(1, 0 - 1).value_terminator(";"))
+    .arg(libargs::option("neg").allow_negative_numbers(true))
+    .arg(libargs::option("fmt").ignore_case(true)
+        .possible_value(libargs::possible_val("json").alias("js"))
+        .possible_value(libargs::possible_val("yaml").alias("yml")))
+    .arg(libargs::positional("first"))
+    .arg(libargs::positional("extra").multiple(true).last(true));
+
+    var a_adv_ok: vec[str] = {
+        "--target", "a", "--target", "b",
+        "-c=app.toml",
+        "--items", "x", "y", ";",
+        "--neg", "-42.5",
+        "--fmt", "JS",
+        "pos1", "--", "e1", "e2",
+    };
+    var a_req_eq_bad1: vec[str] = { "--cfg", "app.toml" };
+    var a_req_eq_bad2: vec[str] = { "-capp.toml" };
+    var a_neg_bad: vec[str] = { "--neg", "-notnum" };
+    var a_last_skip: vec[str] = { "--", "only_last" };
+    var a_last_pre_bad: vec[str] = { "pos1", "too_early" };
+    var[mut] adv_ok: bol = false;
+    when (libargs::parse_argv([bor]adv_cmd, [bor]a_adv_ok, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var itms: vec[str] = m.get_many("items");
+            var ex: vec[str] = m.get_many("extra");
+            adv_ok = m.count("target") == 1 and m.get_str_or("target", "") == "b"
+            and m.get_str_or("cfg", "") == "app.toml"
+            and .len(itms) == 2 and itms[0] == "x" and itms[1] == "y"
+            and m.get_str_or("neg", "") == "-42.5"
+            and m.get_str_or("fmt", "") == "json"
+            and m.get_str_or("first", "") == "pos1"
+            and .len(ex) == 2 and ex[0] == "e1" and ex[1] == "e2";
+        }
+        * { }
+    };
+    var[mut] last_skip_ok: bol = false;
+    when (libargs::parse_argv([bor]adv_cmd, [bor]a_last_skip, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            last_skip_ok = (not m.is_present("first")) and m.get_str_or("extra", "") == "only_last";
+        }
+        * { }
+    };
+    bad = bad + expect_true("M11 override_self, require_equals, value_terminator, last, allow_negative_numbers, PossibleValue normalization",
+        adv_ok and last_skip_ok
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]adv_cmd, [bor]a_req_eq_bad1, [bor]empty_env), libargs::ArgErrorKind::InvalidValue)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]adv_cmd, [bor]a_req_eq_bad2, [bor]empty_env), libargs::ArgErrorKind::InvalidValue)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]adv_cmd, [bor]a_neg_bad, [bor]empty_env), libargs::ArgErrorKind::MissingValue)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]adv_cmd, [bor]a_last_pre_bad, [bor]empty_env), libargs::ArgErrorKind::UnexpectedPositional));
+
+    // 3. Prefix inference (infer_subcommands & infer_long_args).
+    var inf_cmd: libargs::Command = libargs::cmd_new("inf")
+    .infer_subcommands(true)
+    .infer_long_args(true)
+    .arg(libargs::option("format"))
+    .arg(libargs::flag("force"))
+    .arg(libargs::flag("color").negatable(true))
+    .subcommand(libargs::cmd_new("status"))
+    .subcommand(libargs::cmd_new("start"))
+    .subcommand(libargs::cmd_new("deploy"));
+
+    var a_inf_ok: vec[str] = { "--form", "json", "--no-col", "dep" };
+    var a_inf_amb_arg: vec[str] = { "--for" };
+    var a_inf_amb_sub: vec[str] = { "sta" };
+    var[mut] inf_ok: bol = false;
+    when (libargs::parse_argv([bor]inf_cmd, [bor]a_inf_ok, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            when (m.subcommand_name()) {
+                on (sn) {
+                    inf_ok = m.get_str_or("format", "") == "json" and (not m.get_bool("color")) and sn == "deploy";
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("M11 infer_subcommands and infer_long_args dispatch unique prefix and reject AmbiguousPrefix",
+        inf_ok
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]inf_cmd, [bor]a_inf_amb_arg, [bor]empty_env), libargs::ArgErrorKind::AmbiguousPrefix)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]inf_cmd, [bor]a_inf_amb_sub, [bor]empty_env), libargs::ArgErrorKind::AmbiguousPrefix));
+
+    // 4. subcommand_negates_reqs, args_conflicts_with_subcommands, subcommand_precedence_over_arg, traverse_children.
+    var neg_req_cmd: libargs::Command = libargs::cmd_new("nr")
+    .subcommand_negates_reqs(true)
+    .arg(libargs::option("input").required(true))
+    .subcommand(libargs::cmd_new("init"));
+    var a_nr_bare: vec[str] = {};
+    var a_nr_sub: vec[str] = { "init" };
+
+    var acs_cmd: libargs::Command = libargs::cmd_new("acs")
+    .args_conflicts_with_subcommands(true)
+    .arg(libargs::flag("local-only"))
+    .arg(libargs::flag("verbose").global(true))
+    .subcommand(libargs::cmd_new("run"));
+    var a_acs_bad: vec[str] = { "--local-only", "run" };
+    var a_acs_ok: vec[str] = { "--verbose", "run" };
+
+    var spa_cmd: libargs::Command = libargs::cmd_new("spa")
+    .subcommand_precedence_over_arg(true)
+    .arg(libargs::positional("files").multiple(true))
+    .subcommand(libargs::cmd_new("sync"));
+    var a_spa_ok: vec[str] = { "f1.txt", "sync" };
+    var[mut] spa_ok: bol = false;
+    when (libargs::parse_argv([bor]spa_cmd, [bor]a_spa_ok, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            when (m.subcommand_name()) {
+                on (sn) { spa_ok = m.get_str_or("files", "") == "f1.txt" and sn == "sync"; }
+                * { }
+            };
+        }
+        * { }
+    };
+
+    var trv_cmd: libargs::Command = libargs::cmd_new("trv")
+    .traverse_children(true)
+    .arg(libargs::flag("root-flag").short("r"))
+    .subcommand(libargs::cmd_new("child").arg(libargs::flag("child-flag")));
+    var a_trv_ok: vec[str] = { "child", "--child-flag", "-r" };
+    var[mut] trv_ok: bol = false;
+    when (libargs::parse_argv([bor]trv_cmd, [bor]a_trv_ok, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            when (m.subcommand_matches()) {
+                on (cm) { trv_ok = m.get_bool("root-flag") and cm.get_bool("child-flag"); }
+                * { }
+            };
+        }
+        * { }
+    };
+
+    bad = bad + expect_true("M11 subcommand_negates_reqs, args_conflicts_with_subcommands, subcommand_precedence_over_arg, traverse_children",
+        outcome_err_kind_is([bor]libargs::parse_argv([bor]neg_req_cmd, [bor]a_nr_bare, [bor]empty_env), libargs::ArgErrorKind::MissingRequired)
+        and outcome_is_ok([bor]libargs::parse_argv([bor]neg_req_cmd, [bor]a_nr_sub, [bor]empty_env))
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]acs_cmd, [bor]a_acs_bad, [bor]empty_env), libargs::ArgErrorKind::Conflict)
+        and outcome_is_ok([bor]libargs::parse_argv([bor]acs_cmd, [bor]a_acs_ok, [bor]empty_env))
+        and spa_ok and trv_ok);
+
+    // 5. multicall + Cobra positional counts (exact_args, range_args, no_args).
+    var mc_cmd: libargs::Command = libargs::cmd_new("busybox")
+    .multicall(true)
+    .subcommand(libargs::cmd_new("cp").exact_args(2).arg(libargs::positional("paths").multiple(true)))
+    .subcommand(libargs::cmd_new("true").no_args());
+    var a_mc_ok: vec[str] = { "src", "dst" };
+    var a_mc_few: vec[str] = { "only_one" };
+    var a_mc_many: vec[str] = { "a", "b", "c" };
+    var a_mc_noargs: vec[str] = { "oops" };
+    var[mut] mc_ok: bol = false;
+    when (libargs::parse_argv_with_prog([bor]mc_cmd, "/usr/bin/cp", [bor]a_mc_ok, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            when (m.subcommand_matches()) {
+                on (cm) {
+                    var ps: vec[str] = cm.get_many("paths");
+                    mc_ok = .len(ps) == 2 and ps[0] == "src" and ps[1] == "dst";
+                }
+                * { }
+            };
+        }
+        * { }
+    };
+    bad = bad + expect_true("M11 multicall dispatches basename(prog) and Cobra exact_args/no_args enforce counts",
+        mc_ok
+        and outcome_err_kind_is([bor]libargs::parse_argv_with_prog([bor]mc_cmd, "/bin/cp", [bor]a_mc_few, [bor]empty_env), libargs::ArgErrorKind::TooFewValues)
+        and outcome_err_kind_is([bor]libargs::parse_argv_with_prog([bor]mc_cmd, "/bin/cp", [bor]a_mc_many, [bor]empty_env), libargs::ArgErrorKind::TooManyValues)
+        and outcome_err_kind_is([bor]libargs::parse_argv_with_prog([bor]mc_cmd, "true", [bor]a_mc_noargs, [bor]empty_env), libargs::ArgErrorKind::TooManyValues)
+        and outcome_err_kind_is([bor]libargs::parse_argv_with_prog([bor]mc_cmd, "/bin/unknown_applet", [bor]a_mc_ok, [bor]empty_env), libargs::ArgErrorKind::UnknownSubcommand));
+
+    // 6. Conditional constraints: default_value_if, exclusive, requires_if, required_unless_*, required_if_eq, ArgGroup conflicts/requires.
+    var cond_cmd: libargs::Command = libargs::cmd_new("cond")
+    .arg(libargs::option("mode").possible_values({ "tls", "plain" }).requires_if("tls", "cert"))
+    .arg(libargs::option("cert"))
+    .arg(libargs::option("port").value_type(libargs::ValueType::UInt).default_value_if("mode", "tls", "443").default_val("80"))
+    .arg(libargs::flag("reset").exclusive(true))
+    .arg(libargs::option("token").required_unless_present_any({ "user", "reset" }))
+    .arg(libargs::option("user"))
+    .arg(libargs::option("pass").required_if_eq("mode", "plain"))
+    .arg(libargs::flag("a"))
+    .arg(libargs::flag("b"))
+    .arg(libargs::flag("c"))
+    .arg_group(libargs::group_new("ga").args({ "a" }).conflicts_with("gb").requires("c"))
+    .arg_group(libargs::group_new("gb").args({ "b" }));
+
+    var a_c_tls_ok: vec[str] = { "--mode", "tls", "--cert", "c.pem", "--token", "tok" };
+    var a_c_tls_miss: vec[str] = { "--mode", "tls", "--token", "tok" };
+    var a_c_plain_miss: vec[str] = { "--mode", "plain", "--token", "tok" };
+    var a_c_unless_miss: vec[str] = {};
+    var a_c_excl_ok: vec[str] = { "--reset" };
+    var a_c_excl_bad: vec[str] = { "--reset", "--token", "tok" };
+    var a_c_gconf: vec[str] = { "--token", "t", "--a", "--b", "--c" };
+    var a_c_greq: vec[str] = { "--token", "t", "--a" };
+    var[mut] c_tls_ok: bol = false;
+    when (libargs::parse_argv([bor]cond_cmd, [bor]a_c_tls_ok, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            c_tls_ok = m.get_uint_or("port", 0) == 443;
+        }
+        * { }
+    };
+    bad = bad + expect_true("M11 conditional constraints (default_value_if, exclusive, requires_if, required_unless_any, required_if_eq, group refs)",
+        c_tls_ok
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cond_cmd, [bor]a_c_tls_miss, [bor]empty_env), libargs::ArgErrorKind::MissingDependency)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cond_cmd, [bor]a_c_plain_miss, [bor]empty_env), libargs::ArgErrorKind::MissingRequired)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cond_cmd, [bor]a_c_unless_miss, [bor]empty_env), libargs::ArgErrorKind::MissingRequired)
+        and outcome_is_ok([bor]libargs::parse_argv([bor]cond_cmd, [bor]a_c_excl_ok, [bor]empty_env))
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cond_cmd, [bor]a_c_excl_bad, [bor]empty_env), libargs::ArgErrorKind::Conflict)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cond_cmd, [bor]a_c_gconf, [bor]empty_env), libargs::ArgErrorKind::GroupConflict)
+        and outcome_err_kind_is([bor]libargs::parse_argv([bor]cond_cmd, [bor]a_c_greq, [bor]empty_env), libargs::ArgErrorKind::MissingDependency));
+
+    // required_unless_present_all check.
+    var uall_cmd: libargs::Command = libargs::cmd_new("uall")
+    .arg(libargs::option("config").required_unless_present_all({ "host", "port" }))
+    .arg(libargs::option("host"))
+    .arg(libargs::option("port"));
+    var a_ua_one: vec[str] = { "--host", "localhost" };
+    var a_ua_both: vec[str] = { "--host", "localhost", "--port", "80" };
+    bad = bad + expect_true("M11 required_unless_present_all requires target unless all peers present",
+        outcome_err_kind_is([bor]libargs::parse_argv([bor]uall_cmd, [bor]a_ua_one, [bor]empty_env), libargs::ArgErrorKind::MissingRequired)
+        and outcome_is_ok([bor]libargs::parse_argv([bor]uall_cmd, [bor]a_ua_both, [bor]empty_env)));
+
+    // 7. Deprecation warnings (deduplicated for args & subcommands).
+    var dep_cmd: libargs::Command = libargs::cmd_new("dep")
+    .arg(libargs::flag("old").deprecated("use --new").multiple(true))
+    .subcommand(libargs::cmd_new("legacy").deprecated("use modern"));
+    var a_dep_hit: vec[str] = { "--old", "--old", "legacy" };
+    var a_dep_clean: vec[str] = {};
+    var[mut] dep_ok: bol = false;
+    when (libargs::parse_argv([bor]dep_cmd, [bor]a_dep_hit, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var ws: vec[str] = m.warnings();
+            dep_ok = .len(ws) == 2
+            and std::strn::contains(ws[0], "--old")
+            and std::strn::contains(ws[1], "dep legacy");
+        }
+        * { }
+    };
+    var[mut] dep_clean: bol = false;
+    when (libargs::parse_argv([bor]dep_cmd, [bor]a_dep_clean, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) { dep_clean = .len(m.warnings()) == 0; }
+        * { }
+    };
+    bad = bad + expect_true("M11 deprecation warnings collected deduplicated on used args and subcommands", dep_ok and dep_clean);
+
+    // 8. Multi-candidate suggester (suggest_top, suggest_for, tied multi-candidate tip).
+    var sg_cmd: libargs::Command = libargs::cmd_new("sg")
+    .arg(libargs::option("format"))
+    .arg(libargs::flag("force"))
+    .arg(libargs::option("color").possible_values({ "auto", "always", "never" }))
+    .subcommand(libargs::cmd_new("remove").suggest_for({ "rm", "del" }));
+
+    var top_f: vec[str] = libargs::suggest_flags_top([bor]sg_cmd, 0, "--form", 3);
+    var top_s: vec[str] = libargs::suggest_subcommands_top([bor]sg_cmd, 0, "rm", 3);
+    var a_tied: vec[str] = { "--form" };
+    var o_tied: libargs::ParseOutcome = libargs::parse_argv([bor]sg_cmd, [bor]a_tied, [bor]empty_env);
+    var a_rm: vec[str] = { "rm" };
+    var o_rm: libargs::ParseOutcome = libargs::parse_argv([bor]sg_cmd, [bor]a_rm, [bor]empty_env);
+    var[mut] tip_render_ok: bol = false;
+    when (o_tied) {
+        is(libargs::ParseOutcome::Err(err)) {
+            var pol: libcolr::ColorPolicy = libcolr::policy_truecolor();
+            var plain: str = libargs::render_error_plain([bor]err);
+            var styled: str = libargs::render_error_styled([bor]err, [bor]pol);
+            tip_render_ok = std::strn::contains(plain, "did you mean '--format' or '--force'?")
+            and libcolr::strip_ansi(styled) == plain;
+        }
+        * { }
+    };
+    bad = bad + expect_true("M11 suggest_top, suggest_for, and tied multi-candidate tip with ANSI parity",
+        .len(top_f) >= 2 and top_f[0] == "--format" and top_f[1] == "--force"
+        and .len(top_s) == 1 and top_s[0] == "remove"
+        and outcome_err_suggestion([bor]o_rm) == "remove"
+        and tip_render_ok);
+
+    return bad;
+};

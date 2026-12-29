@@ -1,4 +1,4 @@
-// Damerau-Levenshtein (OSA) edit distance and typo suggestion helpers.
+// Damerau-Levenshtein (OSA) edit distance and single/multi-candidate typo suggestions.
 
 fun min2_int(a: int, b: int): int = {
     if (a < b) { return a; };
@@ -63,106 +63,121 @@ fun[exp] damerau_levenshtein(a: str, b: str): int = {
     return d[(m * cols) + n];
 };
 
-// Return the closest candidate within max_dist, pruning by length delta before edit distance.
-fun[exp] suggest_closest(input: str, candidates[bor]: vec[str], max_dist: int): opt[str] = {
+typ ScoredCand: rec = {
+    text: str,
+    dist: int,
+    is_prefix: bol,
+    len_diff: int,
+};
+
+fun scored_is_better(a[bor]: ScoredCand, b[bor]: ScoredCand): bol = {
+    if (a.dist != b.dist) { return a.dist < b.dist; };
+    if (a.is_prefix != b.is_prefix) { return a.is_prefix; };
+    return a.len_diff < b.len_diff;
+};
+
+fun score_candidates(input: str, candidates[bor]: vec[str], max_dist: int): vec[ScoredCand] = {
     var cn: int = .len(candidates);
-    if (.len(input) == 0 or cn == 0 or max_dist < 0) { return nil; };
+    var[mut] scored: vec[ScoredCand] = {};
+    if (.len(input) == 0 or cn == 0 or max_dist < 0) { return scored; };
     var low_in: str = std::strn::to_lower(input);
     var in_len: int = .len(low_in);
-    var[mut] found: bol = false;
-    var[mut] best_cand: str = "";
-    var[mut] best_dist: int = max_dist + 1;
-    var[mut] best_prefix: bol = false;
-    var[mut] best_len_diff: int = 1000000;
+    var[mut] seen: vec[str] = {};
     var[mut] i: int = 0;
     while (i < cn) {
         var cand: str = candidates[i];
-        var low_c: str = std::strn::to_lower(cand);
-        var[mut] ldiff: int = .len(low_c) - in_len;
-        if (ldiff < 0) { ldiff = 0 - ldiff; };
-        if (ldiff <= max_dist) {
-            var dist: int = damerau_levenshtein(low_in, low_c);
-            if (dist <= max_dist) {
-                var is_pfx: bol = std::strn::starts_with(low_c, low_in) or std::strn::starts_with(low_in, low_c);
-                var[mut] better: bol = false;
-                if (not found or dist < best_dist) {
-                    better = true;
-                } else if (dist == best_dist) {
-                    if (is_pfx and not best_prefix) {
-                        better = true;
-                    } else if (is_pfx == best_prefix and ldiff < best_len_diff) {
-                        better = true;
-                    };
-                };
-                if (better) {
-                    found = true;
-                    best_cand = cand;
-                    best_dist = dist;
-                    best_prefix = is_pfx;
-                    best_len_diff = ldiff;
+        if (not str_vec_contains([bor]seen, cand)) {
+            seen.push(cand);
+            var low_c: str = std::strn::to_lower(cand);
+            var[mut] ldiff: int = .len(low_c) - in_len;
+            if (ldiff < 0) { ldiff = 0 - ldiff; };
+            if (ldiff <= max_dist) {
+                var dist: int = damerau_levenshtein(low_in, low_c);
+                if (dist <= max_dist) {
+                    var is_pfx: bol = std::strn::starts_with(low_c, low_in) or std::strn::starts_with(low_in, low_c);
+                    scored.push({
+                        text = cand,
+                        dist = dist,
+                        is_prefix = is_pfx,
+                        len_diff = ldiff,
+                    });
                 };
             };
         };
         i = i + 1;
     };
-    if (not found) { return nil; };
-    return best_cand;
+    var sn: int = .len(scored);
+    var[mut] a: int = 1;
+    while (a < sn) {
+        var cur: ScoredCand = scored[a];
+        var[mut] b: int = a - 1;
+        while (b >= 0 and scored_is_better([bor]cur, [bor]scored[b])) {
+            scored[b + 1] = scored[b];
+            b = b - 1;
+        };
+        scored[b + 1] = cur;
+        a = a + 1;
+    };
+    return scored;
 };
 
-// Suggest the closest visible short or long flag (globals, aliases, negatables, help/version).
-fun[exp] suggest_flag(cmd[bor]: Command, cmd_id: int, unknown: str): opt[str] = {
-    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return nil; };
-    var is_single_dash: bol = std::strn::starts_with(unknown, "-") and not std::strn::starts_with(unknown, "--");
-    var[mut] bare: str = unknown;
-    if (std::strn::starts_with(bare, "--")) {
-        bare = std::strn::sub(bare, 2, .len(bare) - 2);
-    } else if (std::strn::starts_with(bare, "-")) {
-        bare = std::strn::sub(bare, 1, .len(bare) - 1);
+// Return up to max_results closest candidates sorted by edit distance and prefix affinity.
+fun[exp] suggest_top(input: str, candidates[bor]: vec[str], max_dist: int, max_results: int): vec[str] = {
+    var[mut] out: vec[str] = {};
+    if (max_results <= 0) { return out; };
+    var scored: vec[ScoredCand] = score_candidates(input, candidates, max_dist);
+    var limit: int = min2_int(.len(scored), max_results);
+    var[mut] i: int = 0;
+    while (i < limit) {
+        out.push(scored[i].text);
+        i = i + 1;
     };
-    var eq_idx: int = std::strn::find(bare, "=");
-    if (eq_idx >= 0) { bare = std::strn::sub(bare, 0, eq_idx); };
-    if (.len(bare) == 0) { return nil; };
+    return out;
+};
 
+fun suggest_tied_top(input: str, candidates[bor]: vec[str], max_dist: int, max_results: int): vec[str] = {
+    var[mut] out: vec[str] = {};
+    if (max_results <= 0) { return out; };
+    var scored: vec[ScoredCand] = score_candidates(input, candidates, max_dist);
+    if (.len(scored) == 0) { return out; };
+    var best_d: int = scored[0].dist;
+    var[mut] i: int = 0;
+    while (i < .len(scored) and .len(out) < max_results) {
+        if (scored[i].dist == best_d) {
+            out.push(scored[i].text);
+        } else {
+            break;
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+// Format 0, 1, or multiple candidate suggestions for diagnostic tips.
+fun[exp] format_suggestions(cands[bor]: vec[str]): str = {
+    var n: int = .len(cands);
+    if (n == 0) { return ""; };
+    if (n == 1) { return cands[0]; };
+    if (n == 2) { return "did you mean '" + cands[0] + "' or '" + cands[1] + "'?"; };
+    return "did you mean '" + cands[0] + "', '" + cands[1] + "', or '" + cands[2] + "'?";
+};
+
+// Return the closest candidate within max_dist, pruning by length delta before edit distance.
+fun[exp] suggest_closest(input: str, candidates[bor]: vec[str], max_dist: int): opt[str] = {
+    var top: vec[str] = suggest_top(input, candidates, max_dist, 1);
+    if (.len(top) == 0) { return nil; };
+    return top[0];
+};
+
+fun collect_flag_long_candidates(cmd[bor]: Command, cmd_id: int): vec[str] = {
     var node: CommandNode = cmd.nodes[cmd_id];
     var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
     var k_flag: ArgKind = ArgKind::Flag;
     var k_pos: ArgKind = ArgKind::Positional;
-    var has_ver: bol = .len(node.version_text) > 0 and not node.disable_version_flag;
-    var n: int = .len(eff);
-
-    // Case-insensitive short flag suggestion for single-character -X tokens.
-    if (is_single_dash and .len(bare) == 1) {
-        var low_b: str = std::strn::to_lower(bare);
-        var[mut] i: int = 0;
-        while (i < n) {
-            var a: Arg = eff[i];
-            if (not a.hidden and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
-                if (.len(a.short_name) == 1 and std::strn::to_lower(a.short_name) == low_b and a.short_name != bare) {
-                    return "-" + a.short_name;
-                };
-                var[mut] k: int = 0;
-                while (k < .len(a.aliases)) {
-                    var al: str = a.aliases[k];
-                    if (.len(al) == 1 and std::strn::to_lower(al) == low_b and al != bare) {
-                        return "-" + al;
-                    };
-                    k = k + 1;
-                };
-            };
-            i = i + 1;
-        };
-        if (not node.disable_help_flag and not node.disable_help_short and low_b == "h" and bare != "h") {
-            return "-h";
-        };
-        if (has_ver and low_b == "v" and bare != "V") {
-            return "-V";
-        };
-        return nil;
-    };
-
+    var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
     var[mut] cands: vec[str] = {};
     var[mut] i: int = 0;
-    while (i < n) {
+    while (i < .len(eff)) {
         var a: Arg = eff[i];
         if (not a.hidden and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
             if (.len(a.long_name) > 0) {
@@ -171,9 +186,8 @@ fun[exp] suggest_flag(cmd[bor]: Command, cmd_id: int, unknown: str): opt[str] = 
                     cands.push("no-" + a.long_name);
                 };
             };
-            var aln: int = .len(a.aliases);
             var[mut] k: int = 0;
-            while (k < aln) {
+            while (k < .len(a.aliases)) {
                 if (.len(a.aliases[k]) > 1) { cands.push(a.aliases[k]); };
                 k = k + 1;
             };
@@ -182,24 +196,136 @@ fun[exp] suggest_flag(cmd[bor]: Command, cmd_id: int, unknown: str): opt[str] = 
     };
     if (not node.disable_help_flag) { cands.push("help"); };
     if (has_ver) { cands.push("version"); };
-    var best: opt[str] = suggest_closest(bare, [bor]cands, default_suggest_dist(.len(bare)));
-    when (best) {
-        on (name) { return "--" + name; }
-        * { return nil; }
-    };
+    return cands;
 };
 
-// Suggest the closest visible child subcommand name or alias.
-fun[exp] suggest_subcommand(cmd[bor]: Command, cmd_id: int, unknown: str): opt[str] = {
+fun collect_short_case_matches(cmd[bor]: Command, cmd_id: int, bare: str, max_results: int): vec[str] = {
+    var node: CommandNode = cmd.nodes[cmd_id];
+    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
+    var k_pos: ArgKind = ArgKind::Positional;
+    var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
+    var low_b: str = std::strn::to_lower(bare);
+    var[mut] out: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(eff) and .len(out) < max_results) {
+        var a: Arg = eff[i];
+        if (not a.hidden and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            if (.len(a.short_name) == 1 and std::strn::to_lower(a.short_name) == low_b and a.short_name != bare) {
+                var tok: str = "-" + a.short_name;
+                if (not str_vec_contains([bor]out, tok)) { out.push(tok); };
+            };
+            var[mut] k: int = 0;
+            while (k < .len(a.aliases) and .len(out) < max_results) {
+                var al: str = a.aliases[k];
+                if (.len(al) == 1 and std::strn::to_lower(al) == low_b and al != bare) {
+                    var tok: str = "-" + al;
+                    if (not str_vec_contains([bor]out, tok)) { out.push(tok); };
+                };
+                k = k + 1;
+            };
+        };
+        i = i + 1;
+    };
+    if (.len(out) < max_results and not node.disable_help_flag and not node.disable_help_short and low_b == "h" and bare != "h") {
+        if (not str_vec_contains([bor]out, "-h")) { out.push("-h"); };
+    };
+    if (.len(out) < max_results and has_ver and low_b == "v" and bare != "V") {
+        if (not str_vec_contains([bor]out, "-V")) { out.push("-V"); };
+    };
+    return out;
+};
+
+fun strip_flag_prefix(unknown: str): str = {
+    var[mut] bare: str = unknown;
+    if (std::strn::starts_with(bare, "--")) {
+        bare = std::strn::sub(bare, 2, .len(bare) - 2);
+    } else if (std::strn::starts_with(bare, "-")) {
+        bare = std::strn::sub(bare, 1, .len(bare) - 1);
+    };
+    var eq_idx: int = std::strn::find(bare, "=");
+    if (eq_idx >= 0) { bare = std::strn::sub(bare, 0, eq_idx); };
+    return bare;
+};
+
+// Suggest up to max_results closest visible flags for an unknown token.
+fun[exp] suggest_flags_top(cmd[bor]: Command, cmd_id: int, unknown: str, max_results: int): vec[str] = {
+    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes) or max_results <= 0) { return {}; };
+    var is_single_dash: bol = std::strn::starts_with(unknown, "-") and not std::strn::starts_with(unknown, "--");
+    var bare: str = strip_flag_prefix(unknown);
+    if (.len(bare) == 0) { return {}; };
+    if (is_single_dash and .len(bare) == 1) {
+        return collect_short_case_matches(cmd, cmd_id, bare, max_results);
+    };
+    var cands: vec[str] = collect_flag_long_candidates(cmd, cmd_id);
+    var hits: vec[str] = suggest_top(bare, [bor]cands, default_suggest_dist(.len(bare)), max_results);
+    var[mut] out: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(hits)) {
+        out.push("--" + hits[i]);
+        i = i + 1;
+    };
+    return out;
+};
+
+fun suggest_flag_tip(cmd[bor]: Command, cmd_id: int, unknown: str): str = {
+    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
+    var is_single_dash: bol = std::strn::starts_with(unknown, "-") and not std::strn::starts_with(unknown, "--");
+    var bare: str = strip_flag_prefix(unknown);
+    if (.len(bare) == 0) { return ""; };
+    if (is_single_dash and .len(bare) == 1) {
+        var hits: vec[str] = collect_short_case_matches(cmd, cmd_id, bare, 3);
+        return format_suggestions([bor]hits);
+    };
+    var cands: vec[str] = collect_flag_long_candidates(cmd, cmd_id);
+    var tied: vec[str] = suggest_tied_top(bare, [bor]cands, default_suggest_dist(.len(bare)), 3);
+    var[mut] prefixed: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < .len(tied)) {
+        prefixed.push("--" + tied[i]);
+        i = i + 1;
+    };
+    return format_suggestions([bor]prefixed);
+};
+
+// Suggest the closest visible short or long flag (globals, aliases, negatables, help/version).
+fun[exp] suggest_flag(cmd[bor]: Command, cmd_id: int, unknown: str): opt[str] = {
+    var top: vec[str] = suggest_flags_top(cmd, cmd_id, unknown, 1);
+    if (.len(top) == 0) { return nil; };
+    return top[0];
+};
+
+fun find_suggest_for_matches(cmd[bor]: Command, cmd_id: int, unknown: str, max_results: int): vec[str] = {
+    var[mut] out: vec[str] = {};
     var n: int = .len(cmd.nodes);
-    if (cmd_id < 0 or cmd_id >= n or .len(unknown) == 0) { return nil; };
+    var low_u: str = std::strn::to_lower(unknown);
     var cids: vec[int] = cmd.nodes[cmd_id].child_ids;
-    var cn: int = .len(cids);
-    if (cn == 0) { return nil; };
+    var[mut] i: int = 0;
+    while (i < .len(cids) and .len(out) < max_results) {
+        var cid: int = cids[i];
+        if (cid >= 0 and cid < n and not cmd.nodes[cid].hidden) {
+            var sfs: vec[str] = cmd.nodes[cid].suggest_for;
+            var[mut] k: int = 0;
+            while (k < .len(sfs)) {
+                if (std::strn::to_lower(sfs[k]) == low_u) {
+                    var cname: str = cmd.nodes[cid].name;
+                    if (not str_vec_contains([bor]out, cname)) { out.push(cname); };
+                    break;
+                };
+                k = k + 1;
+            };
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun collect_subcommand_candidates(cmd[bor]: Command, cmd_id: int): vec[str] = {
+    var n: int = .len(cmd.nodes);
+    var cids: vec[int] = cmd.nodes[cmd_id].child_ids;
     var[mut] cands: vec[str] = {};
     var[mut] has_help: bol = false;
     var[mut] i: int = 0;
-    while (i < cn) {
+    while (i < .len(cids)) {
         var cid: int = cids[i];
         if (cid >= 0 and cid < n and not cmd.nodes[cid].hidden) {
             var cname: str = cmd.nodes[cid].name;
@@ -214,12 +340,73 @@ fun[exp] suggest_subcommand(cmd[bor]: Command, cmd_id: int, unknown: str): opt[s
         };
         i = i + 1;
     };
-    if (not has_help) { cands.push("help"); };
-    return suggest_closest(unknown, [bor]cands, default_suggest_dist(.len(unknown)));
+    if (.len(cids) > 0 and not has_help) { cands.push("help"); };
+    return cands;
+};
+
+// Suggest up to max_results closest visible child subcommands, prioritizing suggest_for matches.
+fun[exp] suggest_subcommands_top(cmd[bor]: Command, cmd_id: int, unknown: str, max_results: int): vec[str] = {
+    var n: int = .len(cmd.nodes);
+    if (cmd_id < 0 or cmd_id >= n or .len(unknown) == 0 or max_results <= 0) { return {}; };
+    if (.len(cmd.nodes[cmd_id].child_ids) == 0) { return {}; };
+    var exact_sf: vec[str] = find_suggest_for_matches(cmd, cmd_id, unknown, max_results);
+    if (.len(exact_sf) > 0) { return exact_sf; };
+    var cands: vec[str] = collect_subcommand_candidates(cmd, cmd_id);
+    return suggest_top(unknown, [bor]cands, default_suggest_dist(.len(unknown)), max_results);
+};
+
+fun suggest_subcommand_tip(cmd[bor]: Command, cmd_id: int, unknown: str): str = {
+    var n: int = .len(cmd.nodes);
+    if (cmd_id < 0 or cmd_id >= n or .len(unknown) == 0 or .len(cmd.nodes[cmd_id].child_ids) == 0) { return ""; };
+    var exact_sf: vec[str] = find_suggest_for_matches(cmd, cmd_id, unknown, 3);
+    if (.len(exact_sf) > 0) { return format_suggestions([bor]exact_sf); };
+    var cands: vec[str] = collect_subcommand_candidates(cmd, cmd_id);
+    var tied: vec[str] = suggest_tied_top(unknown, [bor]cands, default_suggest_dist(.len(unknown)), 3);
+    return format_suggestions([bor]tied);
+};
+
+// Suggest the closest visible child subcommand name, alias, or suggest_for match.
+fun[exp] suggest_subcommand(cmd[bor]: Command, cmd_id: int, unknown: str): opt[str] = {
+    var top: vec[str] = suggest_subcommands_top(cmd, cmd_id, unknown, 1);
+    if (.len(top) == 0) { return nil; };
+    return top[0];
+};
+
+fun collect_visible_value_candidates(arg[bor]: Arg): vec[str] = {
+    var rn: int = .len(arg.rich_possible_values);
+    if (rn > 0) {
+        var[mut] out: vec[str] = {};
+        var[mut] i: int = 0;
+        while (i < rn) {
+            if (not arg.rich_possible_values[i].hidden) {
+                out.push(arg.rich_possible_values[i].name);
+            };
+            i = i + 1;
+        };
+        return out;
+    };
+    return arg.possible_values;
+};
+
+// Suggest up to max_results closest visible choices from Arg possible values.
+fun[exp] suggest_values_top(arg[bor]: Arg, bad_val: str, max_results: int): vec[str] = {
+    if (.len(bad_val) == 0 or max_results <= 0) { return {}; };
+    var cands: vec[str] = collect_visible_value_candidates(arg);
+    if (.len(cands) == 0) { return {}; };
+    return suggest_top(bad_val, [bor]cands, default_suggest_dist(.len(bad_val)), max_results);
+};
+
+fun suggest_value_tip(arg[bor]: Arg, bad_val: str): str = {
+    if (.len(bad_val) == 0) { return ""; };
+    var cands: vec[str] = collect_visible_value_candidates(arg);
+    if (.len(cands) == 0) { return ""; };
+    var tied: vec[str] = suggest_tied_top(bad_val, [bor]cands, default_suggest_dist(.len(bad_val)), 3);
+    return format_suggestions([bor]tied);
 };
 
 // Suggest the closest valid choice from Arg.possible_values.
 fun[exp] suggest_value(arg[bor]: Arg, bad_val: str): opt[str] = {
-    if (.len(arg.possible_values) == 0 or .len(bad_val) == 0) { return nil; };
-    return suggest_closest(bad_val, [bor]arg.possible_values, default_suggest_dist(.len(bad_val)));
+    var top: vec[str] = suggest_values_top(arg, bad_val, 1);
+    if (.len(top) == 0) { return nil; };
+    return top[0];
 };

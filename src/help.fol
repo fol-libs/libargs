@@ -99,6 +99,7 @@ fun has_visible_children(cmd[bor]: Command, cmd_id: int, show_hidden: bol): bol 
 
 fun error_tip_line_plain(err[bor]: ArgError): str = {
     if (.len(err.suggestion) == 0) { return ""; };
+    if (std::strn::starts_with(err.suggestion, "did you mean ")) { return err.suggestion; };
     when (err.kind) {
         is(ArgErrorKind::UnknownArgument) { return "a similar argument exists: '" + err.suggestion + "'"; }
         is(ArgErrorKind::UnknownSubcommand) { return "a similar subcommand exists: '" + err.suggestion + "'"; }
@@ -754,13 +755,15 @@ pro[exp] render_error_styled_with_theme(
     if (not pol.enabled) { return render_error_plain(err); };
     var[mut] out: str = paint_with("error:", theme.error, pol) + " " + err.detail + "\n";
     if (.len(err.suggestion) > 0) {
-        var styled_sugg: str = "'" + paint_with(err.suggestion, theme.literal, pol) + "'";
         var[mut] tip_body: str = err.suggestion;
-        when (err.kind) {
-            is(ArgErrorKind::UnknownArgument) { tip_body = "a similar argument exists: " + styled_sugg; }
-            is(ArgErrorKind::UnknownSubcommand) { tip_body = "a similar subcommand exists: " + styled_sugg; }
-            is(ArgErrorKind::InvalidChoice) { tip_body = "a similar value exists: " + styled_sugg; }
-            * { }
+        if (not std::strn::starts_with(err.suggestion, "did you mean ")) {
+            var styled_sugg: str = "'" + paint_with(err.suggestion, theme.literal, pol) + "'";
+            when (err.kind) {
+                is(ArgErrorKind::UnknownArgument) { tip_body = "a similar argument exists: " + styled_sugg; }
+                is(ArgErrorKind::UnknownSubcommand) { tip_body = "a similar subcommand exists: " + styled_sugg; }
+                is(ArgErrorKind::InvalidChoice) { tip_body = "a similar value exists: " + styled_sugg; }
+                * { }
+            };
         };
         out = out + "\n  " + paint_with("tip:", theme.tip, pol) + " " + tip_body + "\n";
     };
