@@ -48,6 +48,7 @@ typ[exp] ShellKind: ent = {
     con Zsh;
     con Fish;
     con Oslo;
+    con Carapace;
 };
 
 typ[exp] ArgErrorKind: ent = {

@@ -1,0 +1,85 @@
+// Unit tests for M15: zero-dependency RFC 8259 JSON exporters and escaping.
+
+pro[] run_json_export_tests(): int = {
+    var[mut] bad: int = 0;
+
+    // 1. cmd_to_json & cmd_to_json_pretty with special characters (quotes, backslash, newline, tab, control byte).
+    var ctrl_bytes: vec[u8] = { 1, 8, 12, 31 };
+    var ctrl_str: str = .str_from_bytes(ctrl_bytes);
+    var cmd: libargs::Command = libargs::cmd_new("jtool")
+    .with_version("1.0.0")
+    .long_version("1.0.0-full")
+    .about("Line1\nLine2\t\"quoted\"\\path " + ctrl_str)
+    .command_group("core", "Core")
+    .persistent_arg(libargs::flag("verbose").short("v").count(true).help("Verbosity"))
+    .arg(libargs::option("tags").value_delimiter(",").multiple(true).possible_value(libargs::possible_val("a").help("Alpha")))
+    .subcommand(libargs::cmd_new("run").group("core").alias("r").deprecated("use exec")
+        .arg(libargs::option("port").value_type(libargs::ValueType::UInt).default_val("8080"))
+        .arg(libargs::flag("old").deprecated("old flag")));
+
+    var c_min: str = libargs::cmd_to_json([bor]cmd);
+    var c_pre: str = libargs::cmd_to_json_pretty([bor]cmd);
+    bad = bad + expect_true("M15 cmd_to_json and cmd_to_json_pretty serialize full tree and escape RFC 8259 chars",
+        std::strn::starts_with(c_min, "{\"name\":\"jtool\"")
+        and std::strn::contains(c_min, "\"long_version\":\"1.0.0-full\"")
+        and std::strn::contains(c_min, "Line1\\nLine2\\t\\\"quoted\\\"\\\\path \\u0001\\b\\f\\u001f")
+        and std::strn::contains(c_min, "\"command_groups\":[{\"id\":\"core\",\"title\":\"Core\"}]")
+        and std::strn::contains(c_min, "\"rich_possible_values\":[{\"name\":\"a\",\"help\":\"Alpha\"")
+        and std::strn::contains(c_min, "\"subcommands\":[{\"name\":\"run\"")
+        and std::strn::contains(c_pre, "\n  \"name\": \"jtool\"")
+        and not std::strn::contains(c_min, "\n"));
+
+    // 2. matches_to_json & matches_to_json_pretty.
+    var argv: vec[str] = { "-vv", "r", "--port", "9090", "--old" };
+    var empty_env: vec[libargs::EnvPair] = {};
+    var[mut] m_ok: bol = false;
+    when (libargs::parse_argv([bor]cmd, [bor]argv, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Ok(m)) {
+            var mj: str = libargs::matches_to_json([bor]m);
+            var mp: str = libargs::matches_to_json_pretty([bor]m);
+            m_ok = std::strn::contains(mj, "\"command_path\":\"jtool run\"")
+            and std::strn::contains(mj, "\"cursor\":0")
+            and std::strn::contains(mj, "\"id\":\"port\",\"present\":true,\"occurrences\":1")
+            and std::strn::contains(mj, "\"values\":[\"9090\"]")
+            and std::strn::contains(mj, "\"source\":\"cli\"")
+            and std::strn::contains(mj, "\"warnings\":[")
+            and std::strn::contains(mj, "\"events\":[")
+            and std::strn::contains(mp, "\n  \"command_path\": \"jtool run\"")
+            and not std::strn::contains(mj, "\n");
+        }
+        * { }
+    };
+    bad = bad + expect_true("M15 matches_to_json and matches_to_json_pretty serialize frames, args, events, warnings", m_ok);
+
+    // 3. error_to_json & error_to_json_pretty (single and multi-candidate suggestions).
+    var sg_cmd: libargs::Command = libargs::cmd_new("sg")
+    .arg(libargs::option("format"))
+    .arg(libargs::flag("force"));
+    var bad_argv: vec[str] = { "--form" };
+    var[mut] e_ok: bol = false;
+    when (libargs::parse_argv([bor]sg_cmd, [bor]bad_argv, [bor]empty_env)) {
+        is(libargs::ParseOutcome::Err(err)) {
+            var ej: str = libargs::error_to_json([bor]err);
+            var ep: str = libargs::error_to_json_pretty([bor]err);
+            e_ok = std::strn::contains(ej, "\"kind\":\"unknown_argument\"")
+            and std::strn::contains(ej, "\"exit_code\":2")
+            and std::strn::contains(ej, "\"subject\":\"--form\"")
+            and std::strn::contains(ej, "\"suggestions\":[\"--format\",\"--force\"]")
+            and std::strn::contains(ep, "\n  \"exit_code\": 2")
+            and not std::strn::contains(ej, "\n");
+        }
+        * { }
+    };
+    bad = bad + expect_true("M15 error_to_json and error_to_json_pretty serialize kind, exit_code, suggestions array", e_ok);
+
+    // 4. candidates_to_json.
+    var cands: vec[libargs::CompletionCandidate] = {
+        { value = "json", description = "Emit \"JSON\"", hint = libargs::ValueHint::Unknown },
+        { value = "", description = "Target dir", hint = libargs::ValueHint::DirPath },
+    };
+    var cj: str = libargs::candidates_to_json([bor]cands);
+    bad = bad + expect_true("M15 candidates_to_json serializes value, escaped description, and hint",
+        cj == "[{\"value\":\"json\",\"description\":\"Emit \\\"JSON\\\"\",\"hint\":\"unknown\"},{\"value\":\"\",\"description\":\"Target dir\",\"hint\":\"dir_path\"}]");
+
+    return bad;
+};

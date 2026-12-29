@@ -94,20 +94,47 @@ pro[] run_complete_and_man_tests(): int = {
         and not std::strn::contains(fish_s, "internal-secret")
         and not std::strn::contains(fish_s, "hidden-sub"));
 
-    // 4. Oslo Lua completion.
+    // 4. Oslo Lua completion (real oslo.completion.spec) & Carapace YAML.
     var oslo_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Oslo);
-    bad = bad + expect_true("oslo completion emits metadata, aliases, value_hint, auto help/version, skips hidden",
-        std::strn::contains(oslo_s, "oslo.complete.register(\"my-tool\", {")
-        and std::strn::contains(oslo_s, "[\"dry-run\"] = {")
+    bad = bad + expect_true("oslo completion emits real oslo.completion.spec with persistent, flags, suffixes, values, positional, subcommands",
+        std::strn::contains(oslo_s, "oslo.completion.spec {")
+        and std::strn::contains(oslo_s, "command = \"my-tool\"")
+        and std::strn::contains(oslo_s, "persistent = {")
+        and std::strn::contains(oslo_s, "\"-v\", \"--verbose*\"")
+        and std::strn::contains(oslo_s, "\"--no-color\"")
+        and std::strn::contains(oslo_s, "\"--internal-secret&\"")
+        and std::strn::contains(oslo_s, "name = \"daemon\"")
         and std::strn::contains(oslo_s, "aliases = { \"d\" }")
-        and std::strn::contains(oslo_s, "aliases = { \"cfg\" }")
-        and std::strn::contains(oslo_s, "value_hint = \"dir_path\"")
-        and std::strn::contains(oslo_s, "value_hint = \"url\"")
-        and std::strn::contains(oslo_s, "default_missing_value = \"json\"")
-        and std::strn::contains(oslo_s, "id = \"help\"")
-        and std::strn::contains(oslo_s, "id = \"version\"")
-        and not std::strn::contains(oslo_s, "internal-secret")
-        and not std::strn::contains(oslo_s, "hidden-sub"));
+        and std::strn::contains(oslo_s, "\"-c\", \"--config\", \"--cfg=\"")
+        and std::strn::contains(oslo_s, "values = { \"$directories\" }")
+        and std::strn::contains(oslo_s, "values = { \"$executables\" }")
+        and std::strn::contains(oslo_s, "default = \"toml\"")
+        and std::strn::contains(oslo_s, "name = \"dry-run\"")
+        and std::strn::contains(oslo_s, "name = \"hidden-sub\"")
+        and std::strn::contains(oslo_s, "hidden = true"));
+
+    var cara_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Carapace);
+    bad = bad + expect_true("carapace YAML completion emits persistentflags, flags, exclusiveflags, completion, commands",
+        std::strn::contains(cara_s, "name: \"my-tool\"")
+        and std::strn::contains(cara_s, "persistentflags:")
+        and std::strn::contains(cara_s, "\"--verbose, -v*\"")
+        and std::strn::contains(cara_s, "exclusiveflags:")
+        and std::strn::contains(cara_s, "- [\"strict\", \"relaxed\"]")
+        and std::strn::contains(cara_s, "completion:")
+        and std::strn::contains(cara_s, "\"outdir\": [\"$directories\"]")
+        and std::strn::contains(cara_s, "\"exec-bin\": [\"$executables\"]")
+        and std::strn::contains(cara_s, "commands:")
+        and std::strn::contains(cara_s, "- name: \"daemon\"")
+        and std::strn::contains(cara_s, "hidden: true"));
+
+    var ctrl_bytes: vec[u8] = { 1, 8, 12, 31 };
+    var ctrl_cmd: libargs::Command = libargs::cmd_new("ctrl")
+    .about("esc" + .str_from_bytes(ctrl_bytes));
+    var ctrl_oslo: str = libargs::generate_completion([bor]ctrl_cmd, libargs::ShellKind::Oslo);
+    var ctrl_cara: str = libargs::generate_completion([bor]ctrl_cmd, libargs::ShellKind::Carapace);
+    bad = bad + expect_true("oslo Lua and carapace YAML escape C0 control bytes < 0x20",
+        std::strn::contains(ctrl_oslo, "esc\\x01\\x08\\x0c\\x1f")
+        and std::strn::contains(ctrl_cara, "esc\\u0001\\u0008\\u000c\\u001f"));
 
     // 5. Unix man(7) roff manpage (root + subcommand + section titles + \(rs escaping + non-empty .TP).
     var man_s: str = libargs::render_manpage([bor]cmd, 1);

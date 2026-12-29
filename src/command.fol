@@ -414,7 +414,7 @@ fun[exp] (Command)no_args(): Command = {
     return c;
 };
 
-// Add a standard 'completion <shell>' subcommand accepting bash, zsh, fish, or oslo.
+// Add a standard 'completion <shell>' subcommand accepting bash, zsh, fish, oslo, or carapace.
 fun[exp] cmd_with_completion_subcommand(cmd: Command): Command = {
     var comp_sub: Command = cmd_new("completion")
     .about("Generate shell completion scripts")
@@ -424,6 +424,7 @@ fun[exp] cmd_with_completion_subcommand(cmd: Command): Command = {
         .possible_value(possible_val("zsh").help("Generate Zsh completions"))
         .possible_value(possible_val("fish").help("Generate Fish completions"))
         .possible_value(possible_val("oslo").help("Generate Oslo Lua completions"))
+        .possible_value(possible_val("carapace").help("Generate Carapace/Oslo YAML spec"))
         .help("Target shell"));
     return cmd.subcommand(comp_sub);
 };

@@ -14,8 +14,9 @@ FOL's bundled `std` and `libcolr`.
    - `parse_argv`, `parse_argv_detailed`, `parse_argv_with_prog`,
      `parse_argv_detailed_with_prog`, `complete_argv`, `validate_spec`,
      `render_help_plain`, `render_help_plain_with_env`, `render_error_plain`,
-     `render_warning_plain`, `render_tree_plain`, `generate_completion`, and
-     `render_manpage` / `render_manpage_for_cmd` are 100% pure `fun[exp]`
+     `render_warning_plain`, `render_tree_plain`, `generate_completion`,
+     `cmd_to_json*`, `matches_to_json*`, `error_to_json*`, `candidates_to_json`,
+     and `render_manpage` / `render_manpage_for_cmd` are 100% pure `fun[exp]`
      routines with zero process or I/O side effects.
    - Effectful operations (`render_help_styled`, `render_help_styled_with_env`,
      `render_help_for_path_styled`, `render_error_styled`,
@@ -59,7 +60,8 @@ FOL's bundled `std` and `libcolr`.
 | `src/suggest.fol` | Damerau-Levenshtein (OSA) edit distance, `suggest_top`, `suggest_for` synonyms |
 | `src/wrap.fol`, `src/help.fol` | SGR-preserving wrapping, 5 built-in `libcolr` themes, categorized help, errors/warnings, Unicode tree |
 | `src/os.fol` | Hosted OS wrappers (`effective_color_mode`, stdout/stderr policies, `parse_os`, `run_outcome`) |
-| `src/complete.fol`, `src/man.fol` | Dynamic `complete_argv`, `Bash`/`Zsh`/`Fish`/`Oslo` scripts, categorized `man(7)` roff |
+| `src/complete.fol`, `src/man.fol` | Dynamic `complete_argv`, `Bash`/`Zsh`/`Fish`/`oslo.completion.spec`/`Carapace` YAML, categorized `man(7)` roff |
+| `src/json.fol` | Zero-dep pure RFC 8259 JSON exporters (`cmd_to_json*`, `matches_to_json*`, `error_to_json*`, `candidates_to_json`) |
 
 ## Adding `libargs` to a FOL Project
 

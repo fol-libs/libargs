@@ -40,10 +40,11 @@ FOL's bundled `std` and [`libcolr`](https://github.com/fol-libs/libcolr).
   `Examples:` & `Usage:`, styled errors/warnings (`render_warning_styled`),
   Unicode command hierarchy tree (`render_tree_plain`/`render_tree_styled`),
   and strict `libcolr::strip_ansi(styled) == plain` parity.
-- **Dynamic & Static Completions + Manpages**: pure `complete_argv` engine,
-  `cmd_with_completion_subcommand`, upgraded `Bash`/`Zsh`/`Fish`/`Oslo`
-  emitters, and categorized `man(7)` roff (`render_manpage` /
-  `render_manpage_for_cmd`).
+- **Dynamic & Static Completions, JSON & Manpages**: pure `complete_argv`,
+  `cmd_with_completion_subcommand`, `Bash`/`Zsh`/`Fish`, real
+  `oslo.completion.spec` Lua (`ShellKind::Oslo`), Carapace/Oslo YAML
+  (`ShellKind::Carapace`), zero-dep RFC 8259 JSON exporters (`src/json.fol`),
+  and categorized `man(7)` roff (`render_manpage` / `render_manpage_for_cmd`).
 
 ## Installation
 
@@ -103,7 +104,8 @@ pro[] main(): int = {
 | `src/suggest.fol` | Damerau-Levenshtein (OSA) edit distance, `suggest_top`, and `suggest_for` synonym tips |
 | `src/wrap.fol`, `src/help.fol` | SGR-preserving wrapping + proofs, 5 `libcolr` themes, categorized help, styled errors/warnings, and Unicode tree |
 | `src/os.fol` | Hosted OS wrappers (`effective_color_mode`, `resolve_*_color_policy`, `parse_os`, `run_outcome`, `run_or_exit`) |
-| `src/complete.fol`, `src/man.fol` | Dynamic `complete_argv`, `Bash`/`Zsh`/`Fish`/`Oslo` emitters, and categorized `man(7)` roff generators |
+| `src/complete.fol`, `src/man.fol` | Dynamic `complete_argv`, `Bash`/`Zsh`/`Fish`/`oslo.completion.spec`/`Carapace` YAML, categorized `man(7)` roff |
+| `src/json.fol` | Zero-dep RFC 8259 JSON exporters (`cmd_to_json*`, `matches_to_json*`, `error_to_json*`, `candidates_to_json`) |
 
 ## Commands
 

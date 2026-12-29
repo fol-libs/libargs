@@ -200,6 +200,8 @@ fun comp_escape_lua(s: str): str = {
             out = out + "\\r";
         } else if (b == 9) {
             out = out + "\\t";
+        } else if (b < 32) {
+            out = out + "\\x" + json_hex_nibble(b / 16) + json_hex_nibble(b % 16);
         } else {
             out = out + std::strn::sub(s, i, 1);
         };
@@ -1621,7 +1623,100 @@ fun emit_fish(cmd[bor]: Command): str = {
     return out;
 };
 
-// Oslo Lua completion emitter with structured PossibleValue descriptions.
+// Shared Oslo Lua and Carapace YAML spec helpers.
+fun spec_arg_value_actions(a[bor]: Arg): vec[str] = {
+    var[mut] out: vec[str] = {};
+    if (.len(a.value_delimiter) > 0) {
+        out.push("$list(" + a.value_delimiter + ")");
+    };
+    if (.len(a.rich_possible_values) > 0) {
+        var[mut] i: int = 0;
+        while (i < .len(a.rich_possible_values)) {
+            var pv: PossibleValue = a.rich_possible_values[i];
+            if (not pv.hidden) {
+                if (.len(pv.help_text) > 0) {
+                    out.push(pv.name + "\t" + pv.help_text);
+                } else {
+                    out.push(pv.name);
+                };
+            };
+            i = i + 1;
+        };
+        return out;
+    };
+    if (.len(a.possible_values) > 0) {
+        var[mut] i: int = 0;
+        while (i < .len(a.possible_values)) {
+            out.push(a.possible_values[i]);
+            i = i + 1;
+        };
+        return out;
+    };
+    if (comp_is_dir_hint(a)) { out.push("$directories"); }
+    else if (comp_is_cmd_hint(a)) { out.push("$executables"); }
+    else if (comp_is_file_like(a)) { out.push("$files"); };
+    return out;
+};
+
+fun spec_flag_suffixes(a[bor]: Arg): str = {
+    var k_opt: ArgKind = ArgKind::Option;
+    var k_cnt: ArgKind = ArgKind::Count;
+    var[mut] suf: str = "";
+    if (arg_kind_eq([bor]a.kind, [bor]k_opt)) {
+        if (a.min_args == 0) { suf = suf + "?"; } else { suf = suf + "="; };
+    };
+    if (a.multiple or arg_kind_eq([bor]a.kind, [bor]k_cnt)) { suf = suf + "*"; };
+    if (a.required) { suf = suf + "!"; };
+    if (a.hidden or .len(a.deprecated_msg) > 0) { suf = suf + "&"; };
+    return suf;
+};
+
+fun spec_arg_spellings(a[bor]: Arg, long_first: bol): vec[str] = {
+    var[mut] out: vec[str] = {};
+    if (long_first) {
+        if (.len(a.long_name) > 0) { out.push("--" + a.long_name); };
+        if (.len(a.short_name) > 0) { out.push("-" + a.short_name); };
+    } else {
+        if (.len(a.short_name) > 0) { out.push("-" + a.short_name); };
+        if (.len(a.long_name) > 0) { out.push("--" + a.long_name); };
+    };
+    var[mut] i: int = 0;
+    while (i < .len(a.aliases)) {
+        var al: str = a.aliases[i];
+        if (.len(al) == 1) { out.push("-" + al); }
+        else if (.len(al) > 1) { out.push("--" + al); };
+        i = i + 1;
+    };
+    var n: int = .len(out);
+    if (n > 0) {
+        out[n - 1] = out[n - 1] + spec_flag_suffixes(a);
+    };
+    return out;
+};
+
+fun spec_arg_completion_key(a[bor]: Arg): str = {
+    if (.len(a.long_name) > 0) { return a.long_name; };
+    return a.short_name;
+};
+
+fun spec_trim_trailing_empty_slots(slots[bor]: vec[vec[str]]): vec[vec[str]] = {
+    var[mut] last_non: int = 0 - 1;
+    var[mut] i: int = 0;
+    while (i < .len(slots)) {
+        if (.len(slots[i]) > 0) { last_non = i; };
+        i = i + 1;
+    };
+    var[mut] out: vec[vec[str]] = {};
+    if (last_non < 0) { return out; };
+    i = 0;
+    while (i <= last_non) {
+        out.push(slots[i]);
+        i = i + 1;
+    };
+    return out;
+};
+
+// Real oslo.completion.spec Lua emitter.
 fun emit_lua_str_list(items[bor]: vec[str]): str = {
     var[mut] out: str = "{ ";
     var[mut] i: int = 0;
@@ -1630,95 +1725,162 @@ fun emit_lua_str_list(items[bor]: vec[str]): str = {
         out = out + "\"" + comp_escape_lua(items[i]) + "\"";
         i = i + 1;
     };
+    if (.len(items) == 0) { return "{}"; };
     return out + " }";
 };
 
-fun emit_lua_pv_details(pvs[bor]: vec[PossibleValue]): str = {
-    var[mut] out: str = "{ ";
-    var[mut] first: bol = true;
+fun emit_oslo_flag_entry(a[bor]: Arg, ind: str): str = {
+    var k_opt: ArgKind = ArgKind::Option;
+    var k_flag: ArgKind = ArgKind::Flag;
+    var spells: vec[str] = spec_arg_spellings(a, false);
+    if (.len(spells) == 0) { return ""; };
+    var[mut] out: str = ind + "{ ";
     var[mut] i: int = 0;
-    while (i < .len(pvs)) {
-        var pv: PossibleValue = pvs[i];
-        if (not pv.hidden) {
-            if (not first) { out = out + ", "; };
-            first = false;
-            out = out + "{ name = \"" + comp_escape_lua(pv.name) + "\"";
-            if (.len(pv.help_text) > 0) {
-                out = out + ", help = \"" + comp_escape_lua(pv.help_text) + "\"";
-            };
-            out = out + " }";
-        };
+    while (i < .len(spells)) {
+        if (i > 0) { out = out + ", "; };
+        out = out + "\"" + comp_escape_lua(spells[i]) + "\"";
         i = i + 1;
     };
-    return out + " }";
+    out = out + ", desc = \"" + comp_escape_lua(a.help_text) + "\"";
+    if (arg_kind_eq([bor]a.kind, [bor]k_opt)) {
+        if (a.max_args == 0 - 1) {
+            out = out + ", nargs = -1";
+        } else if (a.min_args > 1) {
+            out = out + ", nargs = " + std::fmt::int_to_str(a.min_args);
+        };
+        var vals: vec[str] = spec_arg_value_actions(a);
+        if (.len(vals) > 0) {
+            out = out + ", values = " + emit_lua_str_list([bor]vals);
+        };
+    };
+    if (a.has_default and not a.hide_default_value) {
+        out = out + ", default = \"" + comp_escape_lua(a.default_value) + "\"";
+    };
+    out = out + " },\n";
+    if (a.negatable and arg_kind_eq([bor]a.kind, [bor]k_flag) and .len(a.long_name) > 0) {
+        var[mut] hsuf: str = "";
+        if (a.hidden or .len(a.deprecated_msg) > 0) { hsuf = "&"; };
+        out = out + ind + "{ \"--no-" + comp_escape_lua(a.long_name) + hsuf + "\", desc = \"" + comp_escape_lua(comp_negatable_desc(a)) + "\" },\n";
+    };
+    return out;
 };
 
-fun emit_oslo_node(cmd[bor]: Command, nid: int, depth: int): str = {
+fun emit_oslo_node(cmd[bor]: Command, nid: int, depth: int, is_root: bol): str = {
     if (depth > 32 or nid < 0 or nid >= .len(cmd.nodes)) { return "{}"; };
     var node: CommandNode = cmd.nodes[nid];
     var ind: str = std::strn::repeat("  ", depth);
     var ind1: str = std::strn::repeat("  ", depth + 1);
     var ind2: str = std::strn::repeat("  ", depth + 2);
+    var k_pos: ArgKind = ArgKind::Positional;
     var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
+
     var[mut] out: str = "{\n";
-    out = out + ind1 + "about = \"" + comp_escape_lua(node.about_text) + "\",\n";
-    if (.len(node.version_text) > 0) {
-        out = out + ind1 + "version = \"" + comp_escape_lua(node.version_text) + "\",\n";
+    if (is_root) {
+        out = out + ind1 + "command = \"" + comp_escape_lua(node.name) + "\",\n";
+    } else {
+        out = out + ind1 + "name = \"" + comp_escape_lua(node.name) + "\",\n";
     };
+    out = out + ind1 + "desc = \"" + comp_escape_lua(node.about_text) + "\",\n";
     if (.len(node.aliases) > 0) {
         out = out + ind1 + "aliases = " + emit_lua_str_list([bor]node.aliases) + ",\n";
     };
-    out = out + ind1 + "args = {\n";
-    var eff: vec[Arg] = cmd_effective_args(cmd, nid);
+    if (node.hidden or (nid > 0 and .len(node.deprecated_msg) > 0)) {
+        out = out + ind1 + "hidden = true,\n";
+    };
+    if (node.stop_at_positional or node.trailing_var_arg) {
+        out = out + ind1 + "parsing = \"non-interspersed\",\n";
+    } else {
+        out = out + ind1 + "parsing = \"interspersed\",\n";
+    };
+
+    // Split own args into persistent, local flags, and positional/dash slots.
+    var[mut] pers_block: str = "";
+    var[mut] flag_block: str = "";
+    var[mut] pos_slots: vec[vec[str]] = {};
+    var[mut] pos_any: vec[str] = {};
+    var[mut] dash_slots: vec[vec[str]] = {};
+    var[mut] dash_any: vec[str] = {};
+
     var[mut] ai: int = 0;
-    while (ai < .len(eff)) {
-        var a: Arg = eff[ai];
-        if (comp_arg_visible([bor]a)) {
-            out = out + ind2 + "{ id = \"" + comp_escape_lua(a.id) + "\", kind = \"" + comp_arg_kind_name([bor]a.kind) + "\"";
-            if (.len(a.short_name) > 0) { out = out + ", short = \"" + comp_escape_lua(a.short_name) + "\""; };
-            if (.len(a.long_name) > 0) { out = out + ", long = \"" + comp_escape_lua(a.long_name) + "\""; };
-            if (.len(a.aliases) > 0) { out = out + ", aliases = " + emit_lua_str_list([bor]a.aliases); };
-            if (a.negatable) { out = out + ", negatable = true"; };
-            if (a.global) { out = out + ", global = true"; };
-            if (a.required) { out = out + ", required = true"; };
-            if (a.multiple) { out = out + ", multiple = true"; };
-            out = out + ", min_args = " + std::fmt::int_to_str(a.min_args) + ", max_args = " + std::fmt::int_to_str(a.max_args);
-            if (.len(a.value_delimiter) > 0) { out = out + ", value_delimiter = \"" + comp_escape_lua(a.value_delimiter) + "\""; };
-            out = out + ", value_type = \"" + comp_value_type_name([bor]a.value_type) + "\"";
-            out = out + ", value_hint = \"" + comp_value_hint_name([bor]a.value_hint) + "\"";
-            if (.len(a.env_var) > 0) { out = out + ", env_var = \"" + comp_escape_lua(a.env_var) + "\""; };
-            if (a.has_default) { out = out + ", default_value = \"" + comp_escape_lua(a.default_value) + "\""; };
-            if (a.has_default_missing) { out = out + ", default_missing_value = \"" + comp_escape_lua(a.default_missing_val) + "\""; };
-            var vis_pvs: vec[str] = collect_visible_value_candidates([bor]a);
-            if (.len(vis_pvs) > 0) { out = out + ", possible_values = " + emit_lua_str_list([bor]vis_pvs); };
-            if (arg_has_rich_pv_help([bor]a)) {
-                out = out + ", possible_value_details = " + emit_lua_pv_details([bor]a.rich_possible_values);
+    while (ai < .len(node.args)) {
+        var a: Arg = node.args[ai];
+        if (arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            if (comp_arg_visible([bor]a)) {
+                var acts: vec[str] = spec_arg_value_actions([bor]a);
+                var is_var: bol = a.multiple or a.max_args == 0 - 1;
+                if (a.last) {
+                    if (is_var) {
+                        if (.len(dash_any) == 0) { dash_any = acts; };
+                    } else {
+                        dash_slots.push(acts);
+                    };
+                } else {
+                    if (is_var) {
+                        if (.len(pos_any) == 0) { pos_any = acts; };
+                    } else {
+                        pos_slots.push(acts);
+                    };
+                };
             };
-            if (.len(a.help_text) > 0) { out = out + ", help = \"" + comp_escape_lua(a.help_text) + "\""; };
-            out = out + " },\n";
+        } else if (a.global) {
+            pers_block = pers_block + emit_oslo_flag_entry([bor]a, ind2);
+        } else {
+            flag_block = flag_block + emit_oslo_flag_entry([bor]a, ind2);
         };
         ai = ai + 1;
     };
+
     if (not node.disable_help_flag) {
-        out = out + ind2 + "{ id = \"help\", kind = \"flag\"";
-        if (not node.disable_help_short) { out = out + ", short = \"h\""; };
-        out = out + ", long = \"help\", value_type = \"bool\", value_hint = \"unknown\", help = \"Print help\" },\n";
+        if (node.disable_help_short) {
+            flag_block = flag_block + ind2 + "{ \"--help\", desc = \"Print help\" },\n";
+        } else {
+            flag_block = flag_block + ind2 + "{ \"-h\", \"--help\", desc = \"Print help\" },\n";
+        };
     };
     if (has_ver) {
-        out = out + ind2 + "{ id = \"version\", kind = \"flag\", short = \"V\", long = \"version\", value_type = \"bool\", value_hint = \"unknown\", help = \"Print version\" },\n";
+        flag_block = flag_block + ind2 + "{ \"-V\", \"--version\", desc = \"Print version\" },\n";
     };
-    out = out + ind1 + "},\n";
 
-    if (has_visible_children(cmd, nid, false)) {
-        var cids: vec[int] = node.child_ids;
+    if (.len(pers_block) > 0) {
+        out = out + ind1 + "persistent = {\n" + pers_block + ind1 + "},\n";
+    };
+    if (.len(flag_block) > 0) {
+        out = out + ind1 + "flags = {\n" + flag_block + ind1 + "},\n";
+    };
+
+    var trimmed_pos: vec[vec[str]] = spec_trim_trailing_empty_slots([bor]pos_slots);
+    if (.len(trimmed_pos) > 0) {
+        out = out + ind1 + "positional = {\n";
+        var[mut] pi: int = 0;
+        while (pi < .len(trimmed_pos)) {
+            out = out + ind2 + emit_lua_str_list([bor]trimmed_pos[pi]) + ",\n";
+            pi = pi + 1;
+        };
+        out = out + ind1 + "},\n";
+    };
+    if (.len(pos_any) > 0) {
+        out = out + ind1 + "positional_any = " + emit_lua_str_list([bor]pos_any) + ",\n";
+    };
+    var trimmed_dash: vec[vec[str]] = spec_trim_trailing_empty_slots([bor]dash_slots);
+    if (.len(trimmed_dash) > 0) {
+        out = out + ind1 + "dash = {\n";
+        var[mut] di: int = 0;
+        while (di < .len(trimmed_dash)) {
+            out = out + ind2 + emit_lua_str_list([bor]trimmed_dash[di]) + ",\n";
+            di = di + 1;
+        };
+        out = out + ind1 + "},\n";
+    };
+    if (.len(dash_any) > 0) {
+        out = out + ind1 + "dash_any = " + emit_lua_str_list([bor]dash_any) + ",\n";
+    };
+
+    if (.len(node.child_ids) > 0) {
         out = out + ind1 + "subcommands = {\n";
         var[mut] ci: int = 0;
-        while (ci < .len(cids)) {
-            var cid: int = cids[ci];
-            if (comp_child_visible([bor]cmd.nodes[cid])) {
-                var cname: str = cmd.nodes[cid].name;
-                out = out + ind2 + "[\"" + comp_escape_lua(cname) + "\"] = " + emit_oslo_node(cmd, cid, depth + 2) + ",\n";
-            };
+        while (ci < .len(node.child_ids)) {
+            var cid: int = node.child_ids[ci];
+            out = out + ind2 + emit_oslo_node(cmd, cid, depth + 2, false) + ",\n";
             ci = ci + 1;
         };
         out = out + ind1 + "},\n";
@@ -1730,11 +1892,313 @@ fun emit_oslo_node(cmd[bor]: Command, nid: int, depth: int): str = {
 fun emit_oslo(cmd[bor]: Command): str = {
     var root_name: str = cmd.nodes[0].name;
     var[mut] out: str = "-- Oslo completion spec for " + root_name + " (generated by libargs).\n";
-    out = out + "oslo.complete.register(\"" + comp_escape_lua(root_name) + "\", " + emit_oslo_node(cmd, 0, 0) + ")\n";
+    out = out + "oslo.completion.spec " + emit_oslo_node(cmd, 0, 0, true) + "\n";
     return out;
 };
 
-// Generate a shell completion script for Bash, Zsh, Fish, or Oslo from a Command tree.
+// Carapace / Oslo strict subset YAML completion emitter.
+fun yaml_escape(s: str): str = {
+    var n: int = .len(s);
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: int = std::strn::byte_at(s, i);
+        if (b == 92) {
+            out = out + "\\\\";
+        } else if (b == 34) {
+            out = out + "\\\"";
+        } else if (b == 10) {
+            out = out + "\\n";
+        } else if (b == 13) {
+            out = out + "\\r";
+        } else if (b == 9) {
+            out = out + "\\t";
+        } else if (b < 32) {
+            out = out + "\\u00" + json_hex_nibble(b / 16) + json_hex_nibble(b % 16);
+        } else {
+            out = out + std::strn::sub(s, i, 1);
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun yaml_quote(s: str): str = {
+    return "\"" + yaml_escape(s) + "\"";
+};
+
+fun yaml_str_array(items[bor]: vec[str]): str = {
+    var[mut] out: str = "[";
+    var[mut] i: int = 0;
+    while (i < .len(items)) {
+        if (i > 0) { out = out + ", "; };
+        out = out + yaml_quote(items[i]);
+        i = i + 1;
+    };
+    return out + "]";
+};
+
+fun emit_carapace_flag_line(a[bor]: Arg, ind: str): str = {
+    var k_opt: ArgKind = ArgKind::Option;
+    var k_flag: ArgKind = ArgKind::Flag;
+    var spells: vec[str] = spec_arg_spellings(a, true);
+    if (.len(spells) == 0) { return ""; };
+    var key: str = std::strn::join(spells, ", ");
+    var[mut] out: str = "";
+    if (arg_kind_eq([bor]a.kind, [bor]k_opt) and (a.max_args == 0 - 1 or a.min_args > 1)) {
+        var[mut] nargs_s: str = "-1";
+        if (a.max_args != 0 - 1) { nargs_s = std::fmt::int_to_str(a.min_args); };
+        out = ind + yaml_quote(key) + ": {description: " + yaml_quote(a.help_text) + ", nargs: " + nargs_s + "}\n";
+    } else {
+        out = ind + yaml_quote(key) + ": " + yaml_quote(a.help_text) + "\n";
+    };
+    if (a.negatable and arg_kind_eq([bor]a.kind, [bor]k_flag) and .len(a.long_name) > 0) {
+        var[mut] hsuf: str = "";
+        if (a.hidden or .len(a.deprecated_msg) > 0) { hsuf = "&"; };
+        out = out + ind + yaml_quote("--no-" + a.long_name + hsuf) + ": " + yaml_quote(comp_negatable_desc(a)) + "\n";
+    };
+    return out;
+};
+
+fun carapace_find_key_for_id(args[bor]: vec[Arg], id: str): str = {
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] i: int = 0;
+    while (i < .len(args)) {
+        if (args[i].id == id and not arg_kind_eq([bor]args[i].kind, [bor]k_pos)) {
+            return spec_arg_completion_key([bor]args[i]);
+        };
+        i = i + 1;
+    };
+    return "";
+};
+
+fun carapace_collect_exclusives(node[bor]: CommandNode, eff[bor]: vec[Arg]): vec[vec[str]] = {
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] groups: vec[vec[str]] = {};
+    var[mut] seen_sigs: vec[str] = {};
+
+    // Non-multiple ArgGroups.
+    var[mut] gi: int = 0;
+    while (gi < .len(node.groups)) {
+        var g: ArgGroup = node.groups[gi];
+        if (not g.multiple) {
+            var[mut] keys: vec[str] = {};
+            var[mut] mi: int = 0;
+            while (mi < .len(g.arg_ids)) {
+                var k: str = carapace_find_key_for_id(eff, g.arg_ids[mi]);
+                if (.len(k) > 0 and not str_vec_contains([bor]keys, k)) { keys.push(k); };
+                mi = mi + 1;
+            };
+            if (.len(keys) >= 2) {
+                var sig: str = std::strn::join(keys, "|");
+                if (not str_vec_contains([bor]seen_sigs, sig)) {
+                    seen_sigs.push(sig);
+                    groups.push(keys);
+                };
+            };
+        };
+        gi = gi + 1;
+    };
+
+    // conflicts_with and exclusive flags on own args.
+    var[mut] ai: int = 0;
+    while (ai < .len(node.args)) {
+        var a: Arg = node.args[ai];
+        if (not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            var ak: str = spec_arg_completion_key([bor]a);
+            if (.len(ak) > 0) {
+                var[mut] ci: int = 0;
+                while (ci < .len(a.conflicts_with)) {
+                    var tk: str = carapace_find_key_for_id(eff, a.conflicts_with[ci]);
+                    if (.len(tk) > 0 and tk != ak) {
+                        var sig1: str = ak + "|" + tk;
+                        var sig2: str = tk + "|" + ak;
+                        if (not str_vec_contains([bor]seen_sigs, sig1) and not str_vec_contains([bor]seen_sigs, sig2)) {
+                            seen_sigs.push(sig1);
+                            groups.push({ ak, tk });
+                        };
+                    };
+                    ci = ci + 1;
+                };
+                if (a.exclusive) {
+                    var[mut] bi: int = 0;
+                    while (bi < .len(eff)) {
+                        if (eff[bi].id != a.id and not arg_kind_eq([bor]eff[bi].kind, [bor]k_pos)) {
+                            var bk: str = spec_arg_completion_key([bor]eff[bi]);
+                            if (.len(bk) > 0 and bk != ak) {
+                                var sig1: str = ak + "|" + bk;
+                                var sig2: str = bk + "|" + ak;
+                                if (not str_vec_contains([bor]seen_sigs, sig1) and not str_vec_contains([bor]seen_sigs, sig2)) {
+                                    seen_sigs.push(sig1);
+                                    groups.push({ ak, bk });
+                                };
+                            };
+                        };
+                        bi = bi + 1;
+                    };
+                };
+            };
+        };
+        ai = ai + 1;
+    };
+    return groups;
+};
+
+fun emit_carapace_node(cmd[bor]: Command, nid: int, depth: int, is_list_item: bol): str = {
+    if (depth > 32 or nid < 0 or nid >= .len(cmd.nodes)) { return ""; };
+    var node: CommandNode = cmd.nodes[nid];
+    var eff: vec[Arg] = cmd_effective_args(cmd, nid);
+    var ind: str = std::strn::repeat("  ", depth);
+    var ind1: str = std::strn::repeat("  ", depth + 1);
+    var ind2: str = std::strn::repeat("  ", depth + 2);
+    var k_pos: ArgKind = ArgKind::Positional;
+    var k_opt: ArgKind = ArgKind::Option;
+    var has_ver: bol = (.len(node.version_text) > 0 or .len(node.long_version_text) > 0) and not node.disable_version_flag;
+
+    var[mut] out: str = "";
+    if (is_list_item) {
+        var list_ind: str = std::strn::repeat("  ", depth - 1);
+        out = out + list_ind + "- name: " + yaml_quote(node.name) + "\n";
+    } else {
+        out = out + ind + "name: " + yaml_quote(node.name) + "\n";
+    };
+    if (.len(node.about_text) > 0) {
+        out = out + ind + "description: " + yaml_quote(node.about_text) + "\n";
+    };
+    if (.len(node.aliases) > 0) {
+        out = out + ind + "aliases: " + yaml_str_array([bor]node.aliases) + "\n";
+    };
+    if (node.hidden or (nid > 0 and .len(node.deprecated_msg) > 0)) {
+        out = out + ind + "hidden: true\n";
+    };
+    if (node.stop_at_positional or node.trailing_var_arg) {
+        out = out + ind + "parsing: \"non-interspersed\"\n";
+    } else {
+        out = out + ind + "parsing: \"interspersed\"\n";
+    };
+
+    var[mut] pers_block: str = "";
+    var[mut] flag_block: str = "";
+    var[mut] comp_flag_block: str = "";
+    var[mut] pos_slots: vec[vec[str]] = {};
+    var[mut] pos_any: vec[str] = {};
+    var[mut] dash_slots: vec[vec[str]] = {};
+    var[mut] dash_any: vec[str] = {};
+
+    var[mut] ai: int = 0;
+    while (ai < .len(node.args)) {
+        var a: Arg = node.args[ai];
+        if (arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            if (comp_arg_visible([bor]a)) {
+                var acts: vec[str] = spec_arg_value_actions([bor]a);
+                var is_var: bol = a.multiple or a.max_args == 0 - 1;
+                if (a.last) {
+                    if (is_var) {
+                        if (.len(dash_any) == 0) { dash_any = acts; };
+                    } else {
+                        dash_slots.push(acts);
+                    };
+                } else {
+                    if (is_var) {
+                        if (.len(pos_any) == 0) { pos_any = acts; };
+                    } else {
+                        pos_slots.push(acts);
+                    };
+                };
+            };
+        } else {
+            if (a.global) {
+                pers_block = pers_block + emit_carapace_flag_line([bor]a, ind1);
+            } else {
+                flag_block = flag_block + emit_carapace_flag_line([bor]a, ind1);
+            };
+            if (arg_kind_eq([bor]a.kind, [bor]k_opt)) {
+                var acts: vec[str] = spec_arg_value_actions([bor]a);
+                var ckey: str = spec_arg_completion_key([bor]a);
+                if (.len(acts) > 0 and .len(ckey) > 0) {
+                    comp_flag_block = comp_flag_block + ind2 + yaml_quote(ckey) + ": " + yaml_str_array([bor]acts) + "\n";
+                };
+            };
+        };
+        ai = ai + 1;
+    };
+
+    if (not node.disable_help_flag) {
+        if (node.disable_help_short) {
+            flag_block = flag_block + ind1 + "\"--help\": \"Print help\"\n";
+        } else {
+            flag_block = flag_block + ind1 + "\"--help, -h\": \"Print help\"\n";
+        };
+    };
+    if (has_ver) {
+        flag_block = flag_block + ind1 + "\"--version, -V\": \"Print version\"\n";
+    };
+
+    if (.len(pers_block) > 0) {
+        out = out + ind + "persistentflags:\n" + pers_block;
+    };
+    if (.len(flag_block) > 0) {
+        out = out + ind + "flags:\n" + flag_block;
+    };
+
+    var excl_groups: vec[vec[str]] = carapace_collect_exclusives([bor]node, [bor]eff);
+    if (.len(excl_groups) > 0) {
+        out = out + ind + "exclusiveflags:\n";
+        var[mut] ei: int = 0;
+        while (ei < .len(excl_groups)) {
+            out = out + ind1 + "- " + yaml_str_array([bor]excl_groups[ei]) + "\n";
+            ei = ei + 1;
+        };
+    };
+
+    var trimmed_pos: vec[vec[str]] = spec_trim_trailing_empty_slots([bor]pos_slots);
+    var trimmed_dash: vec[vec[str]] = spec_trim_trailing_empty_slots([bor]dash_slots);
+    var has_comp: bol = .len(comp_flag_block) > 0 or .len(trimmed_pos) > 0 or .len(pos_any) > 0 or .len(trimmed_dash) > 0 or .len(dash_any) > 0;
+    if (has_comp) {
+        out = out + ind + "completion:\n";
+        if (.len(comp_flag_block) > 0) {
+            out = out + ind1 + "flag:\n" + comp_flag_block;
+        };
+        if (.len(trimmed_pos) > 0) {
+            out = out + ind1 + "positional:\n";
+            var[mut] pi: int = 0;
+            while (pi < .len(trimmed_pos)) {
+                out = out + ind2 + "- " + yaml_str_array([bor]trimmed_pos[pi]) + "\n";
+                pi = pi + 1;
+            };
+        };
+        if (.len(pos_any) > 0) {
+            out = out + ind1 + "positionalany: " + yaml_str_array([bor]pos_any) + "\n";
+        };
+        if (.len(trimmed_dash) > 0) {
+            out = out + ind1 + "dash:\n";
+            var[mut] di: int = 0;
+            while (di < .len(trimmed_dash)) {
+                out = out + ind2 + "- " + yaml_str_array([bor]trimmed_dash[di]) + "\n";
+                di = di + 1;
+            };
+        };
+        if (.len(dash_any) > 0) {
+            out = out + ind1 + "dashany: " + yaml_str_array([bor]dash_any) + "\n";
+        };
+    };
+
+    if (.len(node.child_ids) > 0) {
+        out = out + ind + "commands:\n";
+        var[mut] ci: int = 0;
+        while (ci < .len(node.child_ids)) {
+            out = out + emit_carapace_node(cmd, node.child_ids[ci], depth + 2, true);
+            ci = ci + 1;
+        };
+    };
+    return out;
+};
+
+fun emit_carapace(cmd[bor]: Command): str = {
+    return emit_carapace_node(cmd, 0, 0, false);
+};
+
+// Generate a shell completion script for Bash, Zsh, Fish, Oslo Lua, or Carapace YAML.
 fun[exp] generate_completion(cmd[bor]: Command, shell: ShellKind): str = {
     if (.len(cmd.nodes) == 0) { return ""; };
     when (shell) {
@@ -1742,5 +2206,6 @@ fun[exp] generate_completion(cmd[bor]: Command, shell: ShellKind): str = {
         is(ShellKind::Zsh) { return emit_zsh(cmd); }
         is(ShellKind::Fish) { return emit_fish(cmd); }
         is(ShellKind::Oslo) { return emit_oslo(cmd); }
+        is(ShellKind::Carapace) { return emit_carapace(cmd); }
     };
 };

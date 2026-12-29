@@ -84,13 +84,14 @@ pro[] run_expansion_m13_tests(): int = {
         }
         * { }
     };
-    bad = bad + expect_true("M13 cmd_with_completion_subcommand validates, parses, and completes all 4 shells with descriptions",
+    bad = bad + expect_true("M13 cmd_with_completion_subcommand validates, parses, and completes all 5 shells with descriptions",
         .len(spec_issues) == 0
         and comp_parse_ok
         and cand_has_val([bor]comp_cands, "bash")
         and cand_has_val([bor]comp_cands, "zsh")
         and cand_has_val([bor]comp_cands, "fish")
         and cand_has_val([bor]comp_cands, "oslo")
+        and cand_has_val([bor]comp_cands, "carapace")
         and cand_desc_for([bor]comp_cands, "zsh") == "Generate Zsh completions");
 
     // 2. complete_argv: root subcommands, alias matching, hidden/deprecated filtering, cursor clamping.
@@ -163,12 +164,13 @@ pro[] run_expansion_m13_tests(): int = {
         and .len(c_flag_eq_t) == 1 and c_flag_eq_t[0].value == "--color=true"
         and .len(w_used) == 6 and .len(w_excl) == 3);
 
-    // 5. Upgraded static shells: PossibleValue descriptions, pv.hidden, SetFalse, deprecated filtering across all 4 shells.
+    // 5. Upgraded static shells: Bash, Zsh, Fish, Oslo (oslo.completion.spec), and Carapace YAML.
     var bash_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Bash);
     var zsh_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Zsh);
     var fish_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Fish);
     var oslo_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Oslo);
-    bad = bad + expect_true("M13 upgraded Bash/Zsh/Fish/Oslo emit PossibleValue descriptions, handle SetFalse, filter deprecated & pv.hidden",
+    var cara_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Carapace);
+    bad = bad + expect_true("M13/M15 Bash/Zsh/Fish/Oslo/Carapace emit PossibleValue descriptions, SetFalse, nargs, exclusives, hidden/deprecated",
         std::strn::contains(bash_s, "--no-cache=*)")
         and not std::strn::contains(bash_s, "old-flag")
         and not std::strn::contains(bash_s, "legacy-sub")
@@ -182,11 +184,20 @@ pro[] run_expansion_m13_tests(): int = {
         and not std::strn::contains(fish_s, "old-flag")
         and not std::strn::contains(fish_s, "legacy-sub")
         and not std::strn::contains(fish_s, "raw")
-        and std::strn::contains(oslo_s, "kind = \"set_false\"")
-        and std::strn::contains(oslo_s, "possible_value_details = { { name = \"json\", help = \"Emit compact JSON\" }")
-        and not std::strn::contains(oslo_s, "old-flag")
-        and not std::strn::contains(oslo_s, "legacy-sub")
-        and not std::strn::contains(oslo_s, "\"raw\""));
+        and std::strn::contains(oslo_s, "oslo.completion.spec {")
+        and std::strn::contains(oslo_s, "\"--no-cache\"")
+        and std::strn::contains(oslo_s, "\"--old-flag&\"")
+        and std::strn::contains(oslo_s, "nargs = -1")
+        and std::strn::contains(oslo_s, "values = { \"json\\tEmit compact JSON\", \"yaml\\tEmit YAML doc\" }")
+        and std::strn::contains(oslo_s, "dash_any = { \"$executables\" }")
+        and not std::strn::contains(oslo_s, "\"raw\"")
+        and std::strn::contains(cara_s, "name: \"kctl\"")
+        and std::strn::contains(cara_s, "\"--tags=\": {description: \"Resource tags\", nargs: -1}")
+        and std::strn::contains(cara_s, "\"format\": [\"json\\tEmit compact JSON\", \"yaml\\tEmit YAML doc\"]")
+        and std::strn::contains(cara_s, "- [\"json-only\", \"yaml-only\"]")
+        and std::strn::contains(cara_s, "- [\"fast\", \"safe\"]")
+        and std::strn::contains(cara_s, "dashany: [\"$executables\"]")
+        and not std::strn::contains(cara_s, "\"raw\""));
 
     // 6. Upgraded man(7): long_version in .TH, help_heading + display_order, GLOBAL OPTIONS, CommandGroup, PossibleValue help, deprecation notes.
     var man_root: str = libargs::render_manpage([bor]cmd, 1);

@@ -1,0 +1,512 @@
+// Zero-dependency pure RFC 8259 JSON exporters for Command, Matches, ArgError, and CompletionCandidate.
+
+fun json_hex_nibble(n: int): str = {
+    if (n == 0) { return "0"; };
+    if (n == 1) { return "1"; };
+    if (n == 2) { return "2"; };
+    if (n == 3) { return "3"; };
+    if (n == 4) { return "4"; };
+    if (n == 5) { return "5"; };
+    if (n == 6) { return "6"; };
+    if (n == 7) { return "7"; };
+    if (n == 8) { return "8"; };
+    if (n == 9) { return "9"; };
+    if (n == 10) { return "a"; };
+    if (n == 11) { return "b"; };
+    if (n == 12) { return "c"; };
+    if (n == 13) { return "d"; };
+    if (n == 14) { return "e"; };
+    return "f";
+};
+
+// RFC 8259 string escaping for quotes, backslashes, and all control bytes < 0x20.
+fun json_escape(s: str): str = {
+    var n: int = .len(s);
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: int = std::strn::byte_at(s, i);
+        if (b == 34) {
+            out = out + "\\\"";
+        } else if (b == 92) {
+            out = out + "\\\\";
+        } else if (b == 8) {
+            out = out + "\\b";
+        } else if (b == 12) {
+            out = out + "\\f";
+        } else if (b == 10) {
+            out = out + "\\n";
+        } else if (b == 13) {
+            out = out + "\\r";
+        } else if (b == 9) {
+            out = out + "\\t";
+        } else if (b < 32) {
+            out = out + "\\u00" + json_hex_nibble(b / 16) + json_hex_nibble(b % 16);
+        } else {
+            out = out + std::strn::sub(s, i, 1);
+        };
+        i = i + 1;
+    };
+    return out;
+};
+
+fun json_str(s: str): str = {
+    return "\"" + json_escape(s) + "\"";
+};
+
+fun json_bool(b: bol): str = {
+    if (b) { return "true"; };
+    return "false";
+};
+
+fun json_nl(pretty: bol, depth: int): str = {
+    if (not pretty) { return ""; };
+    return "\n" + std::strn::repeat("  ", depth);
+};
+
+fun json_colon(pretty: bol): str = {
+    if (pretty) { return ": "; };
+    return ":";
+};
+
+fun json_field(key: str, val_json: str, pretty: bol, depth: int, first: bol): str = {
+    var[mut] out: str = "";
+    if (not first) { out = ","; };
+    out = out + json_nl(pretty, depth) + json_str(key) + json_colon(pretty) + val_json;
+    return out;
+};
+
+fun json_str_array(xs[bor]: vec[str], pretty: bol, depth: int): str = {
+    var n: int = .len(xs);
+    if (n == 0) { return "[]"; };
+    var[mut] out: str = "[";
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (i > 0) { out = out + ","; };
+        out = out + json_nl(pretty, depth + 1) + json_str(xs[i]);
+        i = i + 1;
+    };
+    return out + json_nl(pretty, depth) + "]";
+};
+
+fun json_int_array(xs[bor]: vec[int], pretty: bol, depth: int): str = {
+    var n: int = .len(xs);
+    if (n == 0) { return "[]"; };
+    var[mut] out: str = "[";
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (i > 0) { out = out + ","; };
+        out = out + json_nl(pretty, depth + 1) + std::fmt::int_to_str(xs[i]);
+        i = i + 1;
+    };
+    return out + json_nl(pretty, depth) + "]";
+};
+
+fun json_value_source_name(vs[bor]: ValueSource): str = {
+    when (vs) {
+        is(ValueSource::Missing) { return "missing"; }
+        is(ValueSource::Default) { return "default"; }
+        is(ValueSource::Env) { return "env"; }
+        is(ValueSource::Cli) { return "cli"; }
+    };
+};
+
+fun json_error_kind_name(ek[bor]: ArgErrorKind): str = {
+    when (ek) {
+        is(ArgErrorKind::UnknownArgument) { return "unknown_argument"; }
+        is(ArgErrorKind::UnknownSubcommand) { return "unknown_subcommand"; }
+        is(ArgErrorKind::MissingValue) { return "missing_value"; }
+        is(ArgErrorKind::MissingRequired) { return "missing_required"; }
+        is(ArgErrorKind::MissingSubcommand) { return "missing_subcommand"; }
+        is(ArgErrorKind::InvalidValue) { return "invalid_value"; }
+        is(ArgErrorKind::InvalidRange) { return "invalid_range"; }
+        is(ArgErrorKind::InvalidChoice) { return "invalid_choice"; }
+        is(ArgErrorKind::TooManyValues) { return "too_many_values"; }
+        is(ArgErrorKind::TooFewValues) { return "too_few_values"; }
+        is(ArgErrorKind::Conflict) { return "conflict"; }
+        is(ArgErrorKind::MissingDependency) { return "missing_dependency"; }
+        is(ArgErrorKind::GroupConflict) { return "group_conflict"; }
+        is(ArgErrorKind::GroupRequired) { return "group_required"; }
+        is(ArgErrorKind::UnexpectedPositional) { return "unexpected_positional"; }
+        is(ArgErrorKind::InvalidSpec) { return "invalid_spec"; }
+        is(ArgErrorKind::AmbiguousPrefix) { return "ambiguous_prefix"; }
+    };
+};
+
+fun json_possible_value(pv[bor]: PossibleValue, pretty: bol, depth: int): str = {
+    var d1: int = depth + 1;
+    var[mut] out: str = "{";
+    out = out + json_field("name", json_str(pv.name), pretty, d1, true);
+    out = out + json_field("help", json_str(pv.help_text), pretty, d1, false);
+    out = out + json_field("aliases", json_str_array([bor]pv.aliases, pretty, d1), pretty, d1, false);
+    out = out + json_field("hidden", json_bool(pv.hidden), pretty, d1, false);
+    return out + json_nl(pretty, depth) + "}";
+};
+
+fun json_arg_condition(c[bor]: ArgCondition, pretty: bol, depth: int): str = {
+    var d1: int = depth + 1;
+    var[mut] out: str = "{";
+    out = out + json_field("target_id", json_str(c.target_id), pretty, d1, true);
+    out = out + json_field("expected_val", json_str(c.expected_val), pretty, d1, false);
+    out = out + json_field("has_val", json_bool(c.has_val), pretty, d1, false);
+    out = out + json_field("result_val", json_str(c.result_val), pretty, d1, false);
+    return out + json_nl(pretty, depth) + "}";
+};
+
+fun json_condition_array(cs[bor]: vec[ArgCondition], pretty: bol, depth: int): str = {
+    var n: int = .len(cs);
+    if (n == 0) { return "[]"; };
+    var[mut] out: str = "[";
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (i > 0) { out = out + ","; };
+        out = out + json_nl(pretty, depth + 1) + json_arg_condition([bor]cs[i], pretty, depth + 1);
+        i = i + 1;
+    };
+    return out + json_nl(pretty, depth) + "]";
+};
+
+fun json_arg(a[bor]: Arg, pretty: bol, depth: int): str = {
+    var d1: int = depth + 1;
+    var[mut] out: str = "{";
+    out = out + json_field("id", json_str(a.id), pretty, d1, true);
+    out = out + json_field("kind", json_str(comp_arg_kind_name([bor]a.kind)), pretty, d1, false);
+    out = out + json_field("short", json_str(a.short_name), pretty, d1, false);
+    out = out + json_field("long", json_str(a.long_name), pretty, d1, false);
+    out = out + json_field("aliases", json_str_array([bor]a.aliases, pretty, d1), pretty, d1, false);
+    out = out + json_field("value_name", json_str(a.value_name), pretty, d1, false);
+    out = out + json_field("help", json_str(a.help_text), pretty, d1, false);
+    out = out + json_field("long_help", json_str(a.long_help_text), pretty, d1, false);
+    out = out + json_field("required", json_bool(a.required), pretty, d1, false);
+    out = out + json_field("has_default", json_bool(a.has_default), pretty, d1, false);
+    out = out + json_field("default_value", json_str(a.default_value), pretty, d1, false);
+    out = out + json_field("has_default_missing", json_bool(a.has_default_missing), pretty, d1, false);
+    out = out + json_field("default_missing_value", json_str(a.default_missing_val), pretty, d1, false);
+    out = out + json_field("env_var", json_str(a.env_var), pretty, d1, false);
+    out = out + json_field("multiple", json_bool(a.multiple), pretty, d1, false);
+    out = out + json_field("negatable", json_bool(a.negatable), pretty, d1, false);
+    out = out + json_field("value_type", json_str(comp_value_type_name([bor]a.value_type)), pretty, d1, false);
+    out = out + json_field("value_hint", json_str(comp_value_hint_name([bor]a.value_hint)), pretty, d1, false);
+    out = out + json_field("has_int_range", json_bool(a.has_int_range), pretty, d1, false);
+    out = out + json_field("int_min", std::fmt::int_to_str(a.int_min), pretty, d1, false);
+    out = out + json_field("int_max", std::fmt::int_to_str(a.int_max), pretty, d1, false);
+    out = out + json_field("has_flt_range", json_bool(a.has_flt_range), pretty, d1, false);
+    out = out + json_field("flt_min", std::fmt::float_to_str(a.flt_min, 4), pretty, d1, false);
+    out = out + json_field("flt_max", std::fmt::float_to_str(a.flt_max, 4), pretty, d1, false);
+    out = out + json_field("possible_values", json_str_array([bor]a.possible_values, pretty, d1), pretty, d1, false);
+    var[mut] rpv_json: str = "[]";
+    if (.len(a.rich_possible_values) > 0) {
+        rpv_json = "[";
+        var[mut] ri: int = 0;
+        while (ri < .len(a.rich_possible_values)) {
+            if (ri > 0) { rpv_json = rpv_json + ","; };
+            rpv_json = rpv_json + json_nl(pretty, d1 + 1) + json_possible_value([bor]a.rich_possible_values[ri], pretty, d1 + 1);
+            ri = ri + 1;
+        };
+        rpv_json = rpv_json + json_nl(pretty, d1) + "]";
+    };
+    out = out + json_field("rich_possible_values", rpv_json, pretty, d1, false);
+    out = out + json_field("global", json_bool(a.global), pretty, d1, false);
+    out = out + json_field("hidden", json_bool(a.hidden), pretty, d1, false);
+    out = out + json_field("allow_hyphen_values", json_bool(a.allow_hyphen_values), pretty, d1, false);
+    out = out + json_field("allow_negative_numbers", json_bool(a.allow_negative_numbers), pretty, d1, false);
+    out = out + json_field("min_args", std::fmt::int_to_str(a.min_args), pretty, d1, false);
+    out = out + json_field("max_args", std::fmt::int_to_str(a.max_args), pretty, d1, false);
+    out = out + json_field("value_delimiter", json_str(a.value_delimiter), pretty, d1, false);
+    out = out + json_field("value_terminator", json_str(a.value_terminator), pretty, d1, false);
+    out = out + json_field("override_self", json_bool(a.override_self), pretty, d1, false);
+    out = out + json_field("exclusive", json_bool(a.exclusive), pretty, d1, false);
+    out = out + json_field("last", json_bool(a.last), pretty, d1, false);
+    out = out + json_field("require_equals", json_bool(a.require_equals), pretty, d1, false);
+    out = out + json_field("ignore_case", json_bool(a.ignore_case), pretty, d1, false);
+    out = out + json_field("help_heading", json_str(a.help_heading), pretty, d1, false);
+    out = out + json_field("display_order", std::fmt::int_to_str(a.display_order), pretty, d1, false);
+    out = out + json_field("deprecated", json_str(a.deprecated_msg), pretty, d1, false);
+    out = out + json_field("conflicts_with", json_str_array([bor]a.conflicts_with, pretty, d1), pretty, d1, false);
+    out = out + json_field("requires", json_str_array([bor]a.requires, pretty, d1), pretty, d1, false);
+    out = out + json_field("overrides_with", json_str_array([bor]a.overrides_with, pretty, d1), pretty, d1, false);
+    out = out + json_field("requires_ifs", json_condition_array([bor]a.requires_ifs, pretty, d1), pretty, d1, false);
+    out = out + json_field("required_unless_any", json_str_array([bor]a.required_unless_any, pretty, d1), pretty, d1, false);
+    out = out + json_field("required_unless_all", json_str_array([bor]a.required_unless_all, pretty, d1), pretty, d1, false);
+    out = out + json_field("required_if_eqs", json_condition_array([bor]a.required_if_eqs, pretty, d1), pretty, d1, false);
+    out = out + json_field("default_value_ifs", json_condition_array([bor]a.default_value_ifs, pretty, d1), pretty, d1, false);
+    return out + json_nl(pretty, depth) + "}";
+};
+
+fun json_arg_group(g[bor]: ArgGroup, pretty: bol, depth: int): str = {
+    var d1: int = depth + 1;
+    var[mut] out: str = "{";
+    out = out + json_field("id", json_str(g.id), pretty, d1, true);
+    out = out + json_field("arg_ids", json_str_array([bor]g.arg_ids, pretty, d1), pretty, d1, false);
+    out = out + json_field("required", json_bool(g.required), pretty, d1, false);
+    out = out + json_field("multiple", json_bool(g.multiple), pretty, d1, false);
+    out = out + json_field("conflicts_with", json_str_array([bor]g.conflicts_with, pretty, d1), pretty, d1, false);
+    out = out + json_field("requires", json_str_array([bor]g.requires, pretty, d1), pretty, d1, false);
+    return out + json_nl(pretty, depth) + "}";
+};
+
+fun json_command_node(cmd[bor]: Command, nid: int, pretty: bol, depth: int): str = {
+    if (depth > 32 or nid < 0 or nid >= .len(cmd.nodes)) { return "{}"; };
+    var node: CommandNode = cmd.nodes[nid];
+    var d1: int = depth + 1;
+    var[mut] out: str = "{";
+    out = out + json_field("name", json_str(node.name), pretty, d1, true);
+    out = out + json_field("version", json_str(node.version_text), pretty, d1, false);
+    out = out + json_field("long_version", json_str(node.long_version_text), pretty, d1, false);
+    out = out + json_field("about", json_str(node.about_text), pretty, d1, false);
+    out = out + json_field("long_about", json_str(node.long_about_text), pretty, d1, false);
+    out = out + json_field("author", json_str(node.author_text), pretty, d1, false);
+    out = out + json_field("aliases", json_str_array([bor]node.aliases, pretty, d1), pretty, d1, false);
+    out = out + json_field("hidden", json_bool(node.hidden), pretty, d1, false);
+    out = out + json_field("deprecated", json_str(node.deprecated_msg), pretty, d1, false);
+    out = out + json_field("group_id", json_str(node.group_id), pretty, d1, false);
+    out = out + json_field("display_order", std::fmt::int_to_str(node.display_order), pretty, d1, false);
+    out = out + json_field("suggest_for", json_str_array([bor]node.suggest_for, pretty, d1), pretty, d1, false);
+
+    var[mut] cgs_json: str = "[]";
+    if (.len(node.command_groups) > 0) {
+        cgs_json = "[";
+        var[mut] cgi: int = 0;
+        while (cgi < .len(node.command_groups)) {
+            if (cgi > 0) { cgs_json = cgs_json + ","; };
+            var cg: CommandGroup = node.command_groups[cgi];
+            var d2: int = d1 + 1;
+            var d3: int = d2 + 1;
+            var cg_obj: str = "{" + json_field("id", json_str(cg.id), pretty, d3, true) + json_field("title", json_str(cg.title), pretty, d3, false) + json_nl(pretty, d2) + "}";
+            cgs_json = cgs_json + json_nl(pretty, d2) + cg_obj;
+            cgi = cgi + 1;
+        };
+        cgs_json = cgs_json + json_nl(pretty, d1) + "]";
+    };
+    out = out + json_field("command_groups", cgs_json, pretty, d1, false);
+
+    var[mut] grps_json: str = "[]";
+    if (.len(node.groups) > 0) {
+        grps_json = "[";
+        var[mut] gi: int = 0;
+        while (gi < .len(node.groups)) {
+            if (gi > 0) { grps_json = grps_json + ","; };
+            grps_json = grps_json + json_nl(pretty, d1 + 1) + json_arg_group([bor]node.groups[gi], pretty, d1 + 1);
+            gi = gi + 1;
+        };
+        grps_json = grps_json + json_nl(pretty, d1) + "]";
+    };
+    out = out + json_field("groups", grps_json, pretty, d1, false);
+
+    out = out + json_field("subcommand_required", json_bool(node.subcommand_required), pretty, d1, false);
+    out = out + json_field("arg_required_else_help", json_bool(node.arg_required_else_help), pretty, d1, false);
+    out = out + json_field("allow_hyphen_values", json_bool(node.allow_hyphen_values), pretty, d1, false);
+    out = out + json_field("allow_external_subcommands", json_bool(node.allow_external_subcommands), pretty, d1, false);
+    out = out + json_field("trailing_var_arg", json_bool(node.trailing_var_arg), pretty, d1, false);
+    out = out + json_field("stop_at_positional", json_bool(node.stop_at_positional), pretty, d1, false);
+    out = out + json_field("infer_subcommands", json_bool(node.infer_subcommands), pretty, d1, false);
+    out = out + json_field("infer_long_args", json_bool(node.infer_long_args), pretty, d1, false);
+    out = out + json_field("subcommand_negates_reqs", json_bool(node.subcommand_negates_reqs), pretty, d1, false);
+    out = out + json_field("args_conflicts_with_subcommands", json_bool(node.args_conflicts_with_subcommands), pretty, d1, false);
+    out = out + json_field("subcommand_precedence_over_arg", json_bool(node.subcommand_precedence_over_arg), pretty, d1, false);
+    out = out + json_field("traverse_children", json_bool(node.traverse_children), pretty, d1, false);
+    out = out + json_field("multicall", json_bool(node.multicall), pretty, d1, false);
+    out = out + json_field("disable_help_flag", json_bool(node.disable_help_flag), pretty, d1, false);
+    out = out + json_field("disable_help_short", json_bool(node.disable_help_short), pretty, d1, false);
+    out = out + json_field("disable_version_flag", json_bool(node.disable_version_flag), pretty, d1, false);
+    out = out + json_field("pos_min_args", std::fmt::int_to_str(node.pos_min_args), pretty, d1, false);
+    out = out + json_field("pos_max_args", std::fmt::int_to_str(node.pos_max_args), pretty, d1, false);
+
+    var[mut] args_json: str = "[]";
+    if (.len(node.args) > 0) {
+        args_json = "[";
+        var[mut] ai: int = 0;
+        while (ai < .len(node.args)) {
+            if (ai > 0) { args_json = args_json + ","; };
+            args_json = args_json + json_nl(pretty, d1 + 1) + json_arg([bor]node.args[ai], pretty, d1 + 1);
+            ai = ai + 1;
+        };
+        args_json = args_json + json_nl(pretty, d1) + "]";
+    };
+    out = out + json_field("args", args_json, pretty, d1, false);
+
+    var[mut] subs_json: str = "[]";
+    if (.len(node.child_ids) > 0) {
+        subs_json = "[";
+        var[mut] ci: int = 0;
+        while (ci < .len(node.child_ids)) {
+            if (ci > 0) { subs_json = subs_json + ","; };
+            subs_json = subs_json + json_nl(pretty, d1 + 1) + json_command_node(cmd, node.child_ids[ci], pretty, d1 + 1);
+            ci = ci + 1;
+        };
+        subs_json = subs_json + json_nl(pretty, d1) + "]";
+    };
+    out = out + json_field("subcommands", subs_json, pretty, d1, false);
+    return out + json_nl(pretty, depth) + "}";
+};
+
+// Serialize a Command specification tree as compact or pretty JSON.
+fun[exp] cmd_to_json(cmd[bor]: Command): str = {
+    if (.len(cmd.nodes) == 0) { return "{}"; };
+    return json_command_node(cmd, 0, false, 0);
+};
+
+fun[exp] cmd_to_json_pretty(cmd[bor]: Command): str = {
+    if (.len(cmd.nodes) == 0) { return "{}"; };
+    return json_command_node(cmd, 0, true, 0);
+};
+
+fun json_parsed_arg(pa[bor]: ParsedArg, pretty: bol, depth: int): str = {
+    var d1: int = depth + 1;
+    var[mut] out: str = "{";
+    out = out + json_field("id", json_str(pa.id), pretty, d1, true);
+    out = out + json_field("present", json_bool(pa.present), pretty, d1, false);
+    out = out + json_field("occurrences", std::fmt::int_to_str(pa.occurrences), pretty, d1, false);
+    out = out + json_field("bool_val", json_bool(pa.bool_val), pretty, d1, false);
+    out = out + json_field("values", json_str_array([bor]pa.values, pretty, d1), pretty, d1, false);
+    out = out + json_field("group_sizes", json_int_array([bor]pa.group_sizes, pretty, d1), pretty, d1, false);
+    out = out + json_field("indices", json_int_array([bor]pa.indices, pretty, d1), pretty, d1, false);
+    out = out + json_field("source", json_str(json_value_source_name([bor]pa.source)), pretty, d1, false);
+    return out + json_nl(pretty, depth) + "}";
+};
+
+fun json_parsed_event(ev[bor]: ParsedEvent, pretty: bol, depth: int): str = {
+    var d1: int = depth + 1;
+    var[mut] out: str = "{";
+    out = out + json_field("arg_id", json_str(ev.arg_id), pretty, d1, true);
+    out = out + json_field("argv_index", std::fmt::int_to_str(ev.argv_index), pretty, d1, false);
+    out = out + json_field("values", json_str_array([bor]ev.values, pretty, d1), pretty, d1, false);
+    return out + json_nl(pretty, depth) + "}";
+};
+
+fun json_match_frame(fr[bor]: MatchFrame, pretty: bol, depth: int): str = {
+    var d1: int = depth + 1;
+    var[mut] out: str = "{";
+    out = out + json_field("cmd_id", std::fmt::int_to_str(fr.cmd_id), pretty, d1, true);
+    out = out + json_field("name", json_str(fr.name), pretty, d1, false);
+    var[mut] args_j: str = "[]";
+    if (.len(fr.args) > 0) {
+        args_j = "[";
+        var[mut] ai: int = 0;
+        while (ai < .len(fr.args)) {
+            if (ai > 0) { args_j = args_j + ","; };
+            args_j = args_j + json_nl(pretty, d1 + 1) + json_parsed_arg([bor]fr.args[ai], pretty, d1 + 1);
+            ai = ai + 1;
+        };
+        args_j = args_j + json_nl(pretty, d1) + "]";
+    };
+    out = out + json_field("args", args_j, pretty, d1, false);
+    var[mut] evs_j: str = "[]";
+    if (.len(fr.events) > 0) {
+        evs_j = "[";
+        var[mut] ei: int = 0;
+        while (ei < .len(fr.events)) {
+            if (ei > 0) { evs_j = evs_j + ","; };
+            evs_j = evs_j + json_nl(pretty, d1 + 1) + json_parsed_event([bor]fr.events[ei], pretty, d1 + 1);
+            ei = ei + 1;
+        };
+        evs_j = evs_j + json_nl(pretty, d1) + "]";
+    };
+    out = out + json_field("events", evs_j, pretty, d1, false);
+    out = out + json_field("warnings", json_str_array([bor]fr.warnings, pretty, d1), pretty, d1, false);
+    out = out + json_field("raw_trailing", json_str_array([bor]fr.raw_trailing, pretty, d1), pretty, d1, false);
+    out = out + json_field("external_name", json_str(fr.external_name), pretty, d1, false);
+    out = out + json_field("external_args", json_str_array([bor]fr.external_args, pretty, d1), pretty, d1, false);
+    return out + json_nl(pretty, depth) + "}";
+};
+
+fun json_matches_impl(m[bor]: Matches, pretty: bol): str = {
+    var[mut] path_names: vec[str] = {};
+    var[mut] fi: int = 0;
+    while (fi < .len(m.frames)) {
+        path_names.push(m.frames[fi].name);
+        fi = fi + 1;
+    };
+    var ws: vec[str] = m.warnings();
+    var[mut] out: str = "{";
+    out = out + json_field("command_path", json_str(std::strn::join(path_names, " ")), pretty, 1, true);
+    out = out + json_field("cursor", std::fmt::int_to_str(m.cursor), pretty, 1, false);
+    out = out + json_field("warnings", json_str_array([bor]ws, pretty, 1), pretty, 1, false);
+    var[mut] frs_j: str = "[]";
+    if (.len(m.frames) > 0) {
+        frs_j = "[";
+        fi = 0;
+        while (fi < .len(m.frames)) {
+            if (fi > 0) { frs_j = frs_j + ","; };
+            frs_j = frs_j + json_nl(pretty, 2) + json_match_frame([bor]m.frames[fi], pretty, 2);
+            fi = fi + 1;
+        };
+        frs_j = frs_j + json_nl(pretty, 1) + "]";
+    };
+    out = out + json_field("frames", frs_j, pretty, 1, false);
+    return out + json_nl(pretty, 0) + "}";
+};
+
+// Serialize parsed Matches as compact or pretty JSON.
+fun[exp] matches_to_json(m[bor]: Matches): str = {
+    return json_matches_impl(m, false);
+};
+
+fun[exp] matches_to_json_pretty(m[bor]: Matches): str = {
+    return json_matches_impl(m, true);
+};
+
+fun extract_suggestion_list(sugg: str): vec[str] = {
+    var[mut] out: vec[str] = {};
+    if (.len(sugg) == 0) { return out; };
+    if (not std::strn::starts_with(sugg, "did you mean ")) {
+        out.push(sugg);
+        return out;
+    };
+    var n: int = .len(sugg);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (std::strn::byte_at(sugg, i) == 39) {
+            var[mut] j: int = i + 1;
+            while (j < n and std::strn::byte_at(sugg, j) != 39) { j = j + 1; };
+            if (j < n and j > i + 1) {
+                out.push(std::strn::sub(sugg, i + 1, j - i - 1));
+                i = j + 1;
+            } else {
+                i = i + 1;
+            };
+        } else {
+            i = i + 1;
+        };
+    };
+    return out;
+};
+
+fun json_error_impl(err[bor]: ArgError, pretty: bol): str = {
+    var sug_list: vec[str] = extract_suggestion_list(err.suggestion);
+    var[mut] out: str = "{";
+    out = out + json_field("kind", json_str(json_error_kind_name([bor]err.kind)), pretty, 1, true);
+    out = out + json_field("exit_code", std::fmt::int_to_str(EXIT_USAGE), pretty, 1, false);
+    out = out + json_field("command_id", std::fmt::int_to_str(err.command_id), pretty, 1, false);
+    out = out + json_field("command_path", json_str(err.command_path), pretty, 1, false);
+    out = out + json_field("subject", json_str(err.subject), pretty, 1, false);
+    out = out + json_field("detail", json_str(err.detail), pretty, 1, false);
+    out = out + json_field("suggestion", json_str(err.suggestion), pretty, 1, false);
+    out = out + json_field("suggestions", json_str_array([bor]sug_list, pretty, 1), pretty, 1, false);
+    out = out + json_field("usage_line", json_str(err.usage_line), pretty, 1, false);
+    return out + json_nl(pretty, 0) + "}";
+};
+
+// Serialize a structured ArgError as compact or pretty JSON.
+fun[exp] error_to_json(err[bor]: ArgError): str = {
+    return json_error_impl(err, false);
+};
+
+fun[exp] error_to_json_pretty(err[bor]: ArgError): str = {
+    return json_error_impl(err, true);
+};
+
+// Serialize dynamic CompletionCandidate results as compact JSON.
+fun[exp] candidates_to_json(cands[bor]: vec[CompletionCandidate]): str = {
+    var n: int = .len(cands);
+    if (n == 0) { return "[]"; };
+    var[mut] out: str = "[";
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (i > 0) { out = out + ","; };
+        var c: CompletionCandidate = cands[i];
+        out = out + "{\"value\":" + json_str(c.value) + ",\"description\":" + json_str(c.description) + ",\"hint\":" + json_str(comp_value_hint_name([bor]c.hint)) + "}";
+        i = i + 1;
+    };
+    return out + "]";
+};
