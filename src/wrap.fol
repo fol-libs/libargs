@@ -1,0 +1,136 @@
+// ANSI-aware word wrapping and two-column help layout built on libcolr::visible_len.
+
+fun[exp] clamp_help_width(w: int): int = {
+    if (w <= 0) { return 80; };
+    if (w < 40) { return 40; };
+    if (w > 160) { return 160; };
+    return w;
+};
+
+fun wrap_split_words(line: str): vec[str] = {
+    var n: int = .len(line);
+    var[mut] out: vec[str] = {};
+    var[mut] i: int = 0;
+    while (i < n) {
+        while (i < n) {
+            var b: int = std::strn::byte_at(line, i);
+            if (b == 32 or b == 9) { i = i + 1; } else { break; };
+        };
+        var st: int = i;
+        while (i < n) {
+            var b: int = std::strn::byte_at(line, i);
+            if (b != 32 and b != 9) { i = i + 1; } else { break; };
+        };
+        if (i > st) {
+            out.push(std::strn::sub(line, st, i - st));
+        };
+    };
+    return out;
+};
+
+// Wrap text to max_width visible columns, preserving explicit newlines and ANSI escape sequences.
+fun[exp] wrap_text(text: str, max_width: int): vec[str] = {
+    var[mut] limit: int = max_width;
+    if (limit < 1) { limit = 1; };
+    var[mut] out: vec[str] = {};
+    if (.len(text) == 0) { return out; };
+    var paras: vec[str] = std::strn::split(text, "\n");
+    var pn: int = .len(paras);
+    var[mut] pi: int = 0;
+    while (pi < pn) {
+        var words: vec[str] = wrap_split_words(paras[pi]);
+        var wn: int = .len(words);
+        if (wn == 0) {
+            out.push("");
+        } else {
+            var[mut] cur: str = words[0];
+            var[mut] cur_vis: int = libcolr::visible_len(cur);
+            var[mut] wi: int = 1;
+            while (wi < wn) {
+                var w: str = words[wi];
+                var w_vis: int = libcolr::visible_len(w);
+                if (cur_vis + 1 + w_vis <= limit) {
+                    cur = cur + " " + w;
+                    cur_vis = cur_vis + 1 + w_vis;
+                } else {
+                    out.push(cur);
+                    cur = w;
+                    cur_vis = w_vis;
+                };
+                wi = wi + 1;
+            };
+            out.push(cur);
+        };
+        pi = pi + 1;
+    };
+    return out;
+};
+
+// Compute a bounded left-column width for aligned two-column help tables.
+fun[exp] compute_column_width(max_left_vis: int, total_width: int): int = {
+    var[mut] col: int = max_left_vis + 2;
+    if (col < 12) { col = 12; };
+    var max_col: int = total_width - 20;
+    if (max_col < 12) { max_col = 12; };
+    var half_col: int = total_width / 2;
+    if (half_col < max_col) { max_col = half_col; };
+    if (col > max_col) { col = max_col; };
+    return col;
+};
+
+// Render one two-column help row using libcolr::visible_len for ANSI-accurate padding.
+fun[exp] format_two_col_row(left: str, right: str, left_col: int, total_width: int): str = {
+    var left_vis: int = libcolr::visible_len(left);
+    if (.len(right) == 0) { return left + "\n"; };
+    var[mut] right_w: int = total_width - left_col;
+    if (right_w < 16) { right_w = 16; };
+    var lines: vec[str] = wrap_text(right, right_w);
+    var ln: int = .len(lines);
+    if (ln == 0) { return left + "\n"; };
+    var pad_indent: str = std::strn::repeat(" ", left_col);
+    var[mut] out: str = "";
+    if (left_vis + 2 <= left_col) {
+        out = out + left + std::strn::repeat(" ", left_col - left_vis) + lines[0] + "\n";
+        var[mut] i: int = 1;
+        while (i < ln) {
+            if (.len(lines[i]) > 0) {
+                out = out + pad_indent + lines[i] + "\n";
+            } else {
+                out = out + "\n";
+            };
+            i = i + 1;
+        };
+    } else {
+        out = out + left + "\n";
+        var[mut] i: int = 0;
+        while (i < ln) {
+            if (.len(lines[i]) > 0) {
+                out = out + pad_indent + lines[i] + "\n";
+            } else {
+                out = out + "\n";
+            };
+            i = i + 1;
+        };
+    };
+    return out;
+};
+
+// Render an indented wrapped text block.
+fun[exp] format_indented_block(text: str, indent: int, total_width: int): str = {
+    var[mut] avail: int = total_width - indent;
+    if (avail < 16) { avail = 16; };
+    var lines: vec[str] = wrap_text(text, avail);
+    var pad: str = std::strn::repeat(" ", indent);
+    var ln: int = .len(lines);
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < ln) {
+        if (.len(lines[i]) > 0) {
+            out = out + pad + lines[i] + "\n";
+        } else {
+            out = out + "\n";
+        };
+        i = i + 1;
+    };
+    return out;
+};

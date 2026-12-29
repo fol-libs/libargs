@@ -1,0 +1,658 @@
+// Plain (fun) and libcolr-styled (pro) usage, help, and error renderers.
+
+fun[exp] help_theme_default(): HelpTheme = {
+    return {
+        header = libcolr::style_default().bold().underline(),
+        literal = libcolr::style_default().cyan().bold(),
+        placeholder = libcolr::style_default().cyan(),
+        meta = libcolr::style_default().dimmed(),
+        error = libcolr::style_default().red().bold(),
+        tip = libcolr::style_default().green().bold(),
+    };
+};
+
+fun[exp] help_config_default(): HelpConfig = {
+    return {
+        width = 80,
+        show_hidden = false,
+        long_mode = true,
+        theme = help_theme_default(),
+    };
+};
+
+fun help_value_placeholder(a[bor]: Arg): str = {
+    if (.len(a.value_name) > 0) { return a.value_name; };
+    return ascii_upper(a.id);
+};
+
+fun help_arg_desc(a[bor]: Arg, long_mode: bol): str = {
+    if (long_mode and .len(a.long_help_text) > 0) { return a.long_help_text; };
+    return a.help_text;
+};
+
+fun help_meta_tags(a[bor]: Arg): vec[str] = {
+    var[mut] tags: vec[str] = {};
+    if (a.has_default) {
+        tags.push("[default: " + a.default_value + "]");
+    };
+    if (.len(a.env_var) > 0) {
+        tags.push("[env: " + a.env_var + "]");
+    };
+    if (.len(a.possible_values) > 0) {
+        var joined: str = std::strn::join(a.possible_values, ", ");
+        tags.push("[possible values: " + joined + "]");
+    };
+    return tags;
+};
+
+fun has_any_short_option(eff[bor]: vec[Arg], node[bor]: CommandNode, show_hidden: bol, cmd_id: int): bol = {
+    if (not node.disable_help_flag and not node.disable_help_short) { return true; };
+    if (cmd_id == 0 and .len(node.version_text) > 0 and not node.disable_version_flag) { return true; };
+    var k_pos: ArgKind = ArgKind::Positional;
+    var n: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < n) {
+        var a: Arg = eff[i];
+        if ((show_hidden or not a.hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos) and .len(a.short_name) > 0) {
+            return true;
+        };
+        i = i + 1;
+    };
+    return false;
+};
+
+fun error_tip_line_plain(err[bor]: ArgError): str = {
+    if (.len(err.suggestion) == 0) { return ""; };
+    when (err.kind) {
+        is(ArgErrorKind::UnknownArgument) { return "a similar argument exists: '" + err.suggestion + "'"; }
+        is(ArgErrorKind::UnknownSubcommand) { return "a similar subcommand exists: '" + err.suggestion + "'"; }
+        is(ArgErrorKind::InvalidChoice) { return "a similar value exists: '" + err.suggestion + "'"; }
+        * { return err.suggestion; }
+    };
+};
+
+// Pure usage line builder for a command node.
+fun[exp] render_usage_plain(cmd[bor]: Command, cmd_id: int): str = {
+    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
+    var node: CommandNode = cmd.nodes[cmd_id];
+    if (.len(node.usage_override) > 0) { return node.usage_override; };
+    var[mut] line: str = cmd_full_path(cmd, cmd_id);
+    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] has_opts: bol = not node.disable_help_flag;
+    if (cmd_id == 0 and .len(node.version_text) > 0 and not node.disable_version_flag) {
+        has_opts = true;
+    };
+    var en: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < en) {
+        if (not eff[i].hidden and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
+            has_opts = true;
+        };
+        i = i + 1;
+    };
+    if (has_opts) { line = line + " [OPTIONS]"; };
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            var vname: str = help_value_placeholder([bor]a);
+            if (a.required) {
+                line = line + " <" + vname + ">";
+            } else {
+                line = line + " [" + vname + "]";
+            };
+            if (a.multiple or a.max_args == 0 - 1) { line = line + "..."; };
+        };
+        i = i + 1;
+    };
+    if (.len(node.child_ids) > 0) {
+        if (node.subcommand_required) {
+            line = line + " <COMMAND>";
+        } else {
+            line = line + " [COMMAND]";
+        };
+    };
+    return line;
+};
+
+fun plain_arg_right(a[bor]: Arg, long_mode: bol): str = {
+    var[mut] right: str = help_arg_desc(a, long_mode);
+    var tags: vec[str] = help_meta_tags(a);
+    var tn: int = .len(tags);
+    var[mut] ti: int = 0;
+    while (ti < tn) {
+        if (.len(right) > 0) { right = right + " "; };
+        right = right + tags[ti];
+        ti = ti + 1;
+    };
+    return right;
+};
+
+fun plain_opt_left(a[bor]: Arg, align_shorts: bol): str = {
+    var[mut] left: str = "  ";
+    if (.len(a.short_name) > 0) {
+        left = left + "-" + a.short_name;
+        if (.len(a.long_name) > 0) {
+            left = left + ", --" + a.long_name;
+        };
+    } else if (.len(a.long_name) > 0) {
+        if (align_shorts) { left = left + "    "; };
+        left = left + "--" + a.long_name;
+    };
+    var k_opt: ArgKind = ArgKind::Option;
+    if (arg_kind_eq([bor]a.kind, [bor]k_opt)) {
+        left = left + " <" + help_value_placeholder(a) + ">";
+        if (a.multiple or a.max_args == 0 - 1) { left = left + "..."; };
+    };
+    return left;
+};
+
+// Pure plain-text help renderer with automatic section omission and word wrapping.
+fun[exp] render_help_plain(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig): str = {
+    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
+    var node: CommandNode = cmd.nodes[cmd_id];
+    var width: int = clamp_help_width(cfg.width);
+    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] out: str = "";
+
+    // 1. Header.
+    var[mut] has_header: bol = false;
+    if (cmd_id == 0 and .len(node.version_text) > 0) {
+        out = out + node.name + " " + node.version_text + "\n";
+        has_header = true;
+    };
+    if (cfg.long_mode and .len(node.author_text) > 0) {
+        out = out + format_indented_block(node.author_text, 0, width);
+        has_header = true;
+    };
+    var[mut] about: str = node.about_text;
+    if (cfg.long_mode and .len(node.long_about_text) > 0) { about = node.long_about_text; };
+    if (.len(about) > 0) {
+        out = out + format_indented_block(about, 0, width);
+        has_header = true;
+    };
+    if (has_header) { out = out + "\n"; };
+
+    // 2. Usage.
+    var uline: str = render_usage_plain(cmd, cmd_id);
+    if (libcolr::visible_len("Usage: " + uline) <= width) {
+        out = out + "Usage: " + uline + "\n";
+    } else {
+        out = out + "Usage:\n" + format_indented_block(uline, 2, width);
+    };
+
+    // 3. Arguments (positionals).
+    var[mut] pos_lefts: vec[str] = {};
+    var[mut] pos_rights: vec[str] = {};
+    var[mut] pos_max: int = 0;
+    var en: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if ((cfg.show_hidden or not a.hidden) and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            var vname: str = help_value_placeholder([bor]a);
+            var[mut] lstr: str = "  ";
+            if (a.required) { lstr = lstr + "<" + vname + ">"; } else { lstr = lstr + "[" + vname + "]"; };
+            if (a.multiple or a.max_args == 0 - 1) { lstr = lstr + "..."; };
+            var lv: int = libcolr::visible_len(lstr);
+            if (lv > pos_max) { pos_max = lv; };
+            pos_lefts.push(lstr);
+            pos_rights.push(plain_arg_right([bor]a, cfg.long_mode));
+        };
+        i = i + 1;
+    };
+    if (.len(pos_lefts) > 0) {
+        out = out + "\nArguments:\n";
+        var col: int = compute_column_width(pos_max, width);
+        i = 0;
+        while (i < .len(pos_lefts)) {
+            out = out + format_two_col_row(pos_lefts[i], pos_rights[i], col, width);
+            i = i + 1;
+        };
+    };
+
+    // 4. Options (including auto help/version).
+    var align_s: bol = has_any_short_option([bor]eff, [bor]node, cfg.show_hidden, cmd_id);
+    var[mut] opt_lefts: vec[str] = {};
+    var[mut] opt_rights: vec[str] = {};
+    var[mut] opt_max: int = 0;
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if ((cfg.show_hidden or not a.hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            var lstr: str = plain_opt_left([bor]a, align_s);
+            var lv: int = libcolr::visible_len(lstr);
+            if (lv > opt_max) { opt_max = lv; };
+            opt_lefts.push(lstr);
+            opt_rights.push(plain_arg_right([bor]a, cfg.long_mode));
+        };
+        i = i + 1;
+    };
+    if (not node.disable_help_flag) {
+        var[mut] hl: str = "  -h, --help";
+        if (node.disable_help_short) {
+            if (align_s) { hl = "      --help"; } else { hl = "  --help"; };
+        };
+        if (libcolr::visible_len(hl) > opt_max) { opt_max = libcolr::visible_len(hl); };
+        opt_lefts.push(hl);
+        opt_rights.push("Print help");
+    };
+    if (cmd_id == 0 and .len(node.version_text) > 0 and not node.disable_version_flag) {
+        var vl: str = "  -V, --version";
+        if (libcolr::visible_len(vl) > opt_max) { opt_max = libcolr::visible_len(vl); };
+        opt_lefts.push(vl);
+        opt_rights.push("Print version");
+    };
+    if (.len(opt_lefts) > 0) {
+        out = out + "\nOptions:\n";
+        var col: int = compute_column_width(opt_max, width);
+        i = 0;
+        while (i < .len(opt_lefts)) {
+            out = out + format_two_col_row(opt_lefts[i], opt_rights[i], col, width);
+            i = i + 1;
+        };
+    };
+
+    // 5. Commands (including auto help subcommand).
+    var cn: int = .len(node.child_ids);
+    if (cn > 0) {
+        var[mut] cmd_lefts: vec[str] = {};
+        var[mut] cmd_rights: vec[str] = {};
+        var[mut] cmd_max: int = 0;
+        var[mut] has_help_sub: bol = false;
+        i = 0;
+        while (i < cn) {
+            var cid: int = node.child_ids[i];
+            var cname: str = cmd.nodes[cid].name;
+            if (cname == "help") { has_help_sub = true; };
+            var lstr: str = "  " + cname;
+            if (libcolr::visible_len(lstr) > cmd_max) { cmd_max = libcolr::visible_len(lstr); };
+            cmd_lefts.push(lstr);
+            cmd_rights.push(cmd.nodes[cid].about_text);
+            i = i + 1;
+        };
+        if (not has_help_sub) {
+            var hl: str = "  help";
+            if (libcolr::visible_len(hl) > cmd_max) { cmd_max = libcolr::visible_len(hl); };
+            cmd_lefts.push(hl);
+            cmd_rights.push("Print this message or the help of the given subcommand(s)");
+        };
+        out = out + "\nCommands:\n";
+        var col: int = compute_column_width(cmd_max, width);
+        i = 0;
+        while (i < .len(cmd_lefts)) {
+            out = out + format_two_col_row(cmd_lefts[i], cmd_rights[i], col, width);
+            i = i + 1;
+        };
+    };
+
+    // 6. Environment summary.
+    var[mut] env_lefts: vec[str] = {};
+    var[mut] env_rights: vec[str] = {};
+    var[mut] env_max: int = 0;
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if ((cfg.show_hidden or not a.hidden) and .len(a.env_var) > 0) {
+            var lstr: str = "  " + a.env_var;
+            if (libcolr::visible_len(lstr) > env_max) { env_max = libcolr::visible_len(lstr); };
+            var[mut] rstr: str = help_arg_desc([bor]a, cfg.long_mode);
+            if (.len(rstr) == 0) { rstr = "Sets " + arg_label([bor]a); };
+            if (a.has_default) { rstr = rstr + " [default: " + a.default_value + "]"; };
+            env_lefts.push(lstr);
+            env_rights.push(rstr);
+        };
+        i = i + 1;
+    };
+    if (.len(env_lefts) > 0) {
+        out = out + "\nEnvironment:\n";
+        var col: int = compute_column_width(env_max, width);
+        i = 0;
+        while (i < .len(env_lefts)) {
+            out = out + format_two_col_row(env_lefts[i], env_rights[i], col, width);
+            i = i + 1;
+        };
+    };
+
+    // 7. Examples and after_help.
+    if (.len(node.examples) > 0) {
+        out = out + "\nExamples:\n";
+        i = 0;
+        while (i < .len(node.examples)) {
+            out = out + format_indented_block(node.examples[i], 2, width);
+            i = i + 1;
+        };
+    };
+    if (.len(node.after_help_text) > 0) {
+        out = out + "\n" + format_indented_block(node.after_help_text, 0, width);
+    };
+
+    return out;
+};
+
+// Pure plain-text error formatter.
+fun[exp] render_error_plain(err[bor]: ArgError): str = {
+    var[mut] out: str = "error: " + err.detail + "\n";
+    var tip: str = error_tip_line_plain(err);
+    if (.len(tip) > 0) {
+        out = out + "\n  tip: " + tip + "\n";
+    };
+    if (.len(err.usage_line) > 0) {
+        out = out + "\nUsage: " + err.usage_line + "\n";
+    };
+    out = out + "\nFor more information, try '--help'.\n";
+    return out;
+};
+
+// Styled rendering helpers built on libcolr::paint(...).with_style(...).render_with(pol).
+pro paint_with(text: str, st: libcolr::Style, pol[bor]: libcolr::ColorPolicy): str = {
+    if (not pol.enabled or .len(text) == 0) { return text; };
+    return libcolr::paint(text).with_style(st).render_with(pol);
+};
+
+pro paint_words(text: str, st: libcolr::Style, pol[bor]: libcolr::ColorPolicy): str = {
+    if (not pol.enabled or .len(text) == 0) { return text; };
+    var words: vec[str] = wrap_split_words(text);
+    var wn: int = .len(words);
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < wn) {
+        if (i > 0) { out = out + " "; };
+        out = out + paint_with(words[i], st, pol);
+        i = i + 1;
+    };
+    return out;
+};
+
+pro styled_arg_right(a[bor]: Arg, long_mode: bol, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+    var[mut] right: str = help_arg_desc(a, long_mode);
+    var tags: vec[str] = help_meta_tags(a);
+    var tn: int = .len(tags);
+    var[mut] ti: int = 0;
+    while (ti < tn) {
+        if (.len(right) > 0) { right = right + " "; };
+        right = right + paint_words(tags[ti], theme.meta, pol);
+        ti = ti + 1;
+    };
+    return right;
+};
+
+pro styled_opt_left(a[bor]: Arg, align_shorts: bol, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+    var[mut] left: str = "  ";
+    if (.len(a.short_name) > 0) {
+        left = left + paint_with("-" + a.short_name, theme.literal, pol);
+        if (.len(a.long_name) > 0) {
+            left = left + ", " + paint_with("--" + a.long_name, theme.literal, pol);
+        };
+    } else if (.len(a.long_name) > 0) {
+        if (align_shorts) { left = left + "    "; };
+        left = left + paint_with("--" + a.long_name, theme.literal, pol);
+    };
+    var k_opt: ArgKind = ArgKind::Option;
+    if (arg_kind_eq([bor]a.kind, [bor]k_opt)) {
+        var[mut] ph: str = "<" + help_value_placeholder(a) + ">";
+        if (a.multiple or a.max_args == 0 - 1) { ph = ph + "..."; };
+        left = left + " " + paint_with(ph, theme.placeholder, pol);
+    };
+    return left;
+};
+
+pro styled_usage_line(cmd[bor]: Command, cmd_id: int, theme[bor]: HelpTheme, pol[bor]: libcolr::ColorPolicy): str = {
+    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
+    var node: CommandNode = cmd.nodes[cmd_id];
+    if (.len(node.usage_override) > 0) { return node.usage_override; };
+    var[mut] line: str = paint_words(cmd_full_path(cmd, cmd_id), theme.literal, pol);
+    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] has_opts: bol = not node.disable_help_flag;
+    if (cmd_id == 0 and .len(node.version_text) > 0 and not node.disable_version_flag) {
+        has_opts = true;
+    };
+    var en: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < en) {
+        if (not eff[i].hidden and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
+            has_opts = true;
+        };
+        i = i + 1;
+    };
+    if (has_opts) { line = line + " " + paint_with("[OPTIONS]", theme.placeholder, pol); };
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            var vname: str = help_value_placeholder([bor]a);
+            var[mut] tok: str = "";
+            if (a.required) { tok = "<" + vname + ">"; } else { tok = "[" + vname + "]"; };
+            if (a.multiple or a.max_args == 0 - 1) { tok = tok + "..."; };
+            line = line + " " + paint_with(tok, theme.placeholder, pol);
+        };
+        i = i + 1;
+    };
+    if (.len(node.child_ids) > 0) {
+        if (node.subcommand_required) {
+            line = line + " " + paint_with("<COMMAND>", theme.placeholder, pol);
+        } else {
+            line = line + " " + paint_with("[COMMAND]", theme.placeholder, pol);
+        };
+    };
+    return line;
+};
+
+// Styled help renderer powered by libcolr; strip_ansi(output) equals render_help_plain.
+pro[exp] render_help_styled(cmd[bor]: Command, cmd_id: int, cfg[bor]: HelpConfig, pol[bor]: libcolr::ColorPolicy): str = {
+    if (not pol.enabled) { return render_help_plain(cmd, cmd_id, cfg); };
+    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
+    var node: CommandNode = cmd.nodes[cmd_id];
+    var width: int = clamp_help_width(cfg.width);
+    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
+    var k_pos: ArgKind = ArgKind::Positional;
+    var[mut] out: str = "";
+
+    // 1. Header.
+    var[mut] has_header: bol = false;
+    if (cmd_id == 0 and .len(node.version_text) > 0) {
+        out = out + paint_with(node.name, cfg.theme.literal, pol) + " " + paint_with(node.version_text, cfg.theme.meta, pol) + "\n";
+        has_header = true;
+    };
+    if (cfg.long_mode and .len(node.author_text) > 0) {
+        out = out + format_indented_block(node.author_text, 0, width);
+        has_header = true;
+    };
+    var[mut] about: str = node.about_text;
+    if (cfg.long_mode and .len(node.long_about_text) > 0) { about = node.long_about_text; };
+    if (.len(about) > 0) {
+        out = out + format_indented_block(about, 0, width);
+        has_header = true;
+    };
+    if (has_header) { out = out + "\n"; };
+
+    // 2. Usage.
+    var uline_s: str = styled_usage_line(cmd, cmd_id, [bor]cfg.theme, pol);
+    var uhdr: str = paint_with("Usage:", cfg.theme.header, pol);
+    if (libcolr::visible_len(uhdr + " " + uline_s) <= width) {
+        out = out + uhdr + " " + uline_s + "\n";
+    } else {
+        out = out + uhdr + "\n" + format_indented_block(uline_s, 2, width);
+    };
+
+    // 3. Arguments.
+    var[mut] pos_lefts: vec[str] = {};
+    var[mut] pos_rights: vec[str] = {};
+    var[mut] pos_max: int = 0;
+    var en: int = .len(eff);
+    var[mut] i: int = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if ((cfg.show_hidden or not a.hidden) and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            var vname: str = help_value_placeholder([bor]a);
+            var[mut] tok: str = "";
+            if (a.required) { tok = "<" + vname + ">"; } else { tok = "[" + vname + "]"; };
+            if (a.multiple or a.max_args == 0 - 1) { tok = tok + "..."; };
+            var lstr: str = "  " + paint_with(tok, cfg.theme.placeholder, pol);
+            var lv: int = libcolr::visible_len(lstr);
+            if (lv > pos_max) { pos_max = lv; };
+            pos_lefts.push(lstr);
+            pos_rights.push(styled_arg_right([bor]a, cfg.long_mode, [bor]cfg.theme, pol));
+        };
+        i = i + 1;
+    };
+    if (.len(pos_lefts) > 0) {
+        out = out + "\n" + paint_with("Arguments:", cfg.theme.header, pol) + "\n";
+        var col: int = compute_column_width(pos_max, width);
+        i = 0;
+        while (i < .len(pos_lefts)) {
+            out = out + format_two_col_row(pos_lefts[i], pos_rights[i], col, width);
+            i = i + 1;
+        };
+    };
+
+    // 4. Options.
+    var align_s: bol = has_any_short_option([bor]eff, [bor]node, cfg.show_hidden, cmd_id);
+    var[mut] opt_lefts: vec[str] = {};
+    var[mut] opt_rights: vec[str] = {};
+    var[mut] opt_max: int = 0;
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if ((cfg.show_hidden or not a.hidden) and not arg_kind_eq([bor]a.kind, [bor]k_pos)) {
+            var lstr: str = styled_opt_left([bor]a, align_s, [bor]cfg.theme, pol);
+            var lv: int = libcolr::visible_len(lstr);
+            if (lv > opt_max) { opt_max = lv; };
+            opt_lefts.push(lstr);
+            opt_rights.push(styled_arg_right([bor]a, cfg.long_mode, [bor]cfg.theme, pol));
+        };
+        i = i + 1;
+    };
+    if (not node.disable_help_flag) {
+        var[mut] hl: str = "  " + paint_with("-h", cfg.theme.literal, pol) + ", " + paint_with("--help", cfg.theme.literal, pol);
+        if (node.disable_help_short) {
+            if (align_s) {
+                hl = "      " + paint_with("--help", cfg.theme.literal, pol);
+            } else {
+                hl = "  " + paint_with("--help", cfg.theme.literal, pol);
+            };
+        };
+        if (libcolr::visible_len(hl) > opt_max) { opt_max = libcolr::visible_len(hl); };
+        opt_lefts.push(hl);
+        opt_rights.push("Print help");
+    };
+    if (cmd_id == 0 and .len(node.version_text) > 0 and not node.disable_version_flag) {
+        var vl: str = "  " + paint_with("-V", cfg.theme.literal, pol) + ", " + paint_with("--version", cfg.theme.literal, pol);
+        if (libcolr::visible_len(vl) > opt_max) { opt_max = libcolr::visible_len(vl); };
+        opt_lefts.push(vl);
+        opt_rights.push("Print version");
+    };
+    if (.len(opt_lefts) > 0) {
+        out = out + "\n" + paint_with("Options:", cfg.theme.header, pol) + "\n";
+        var col: int = compute_column_width(opt_max, width);
+        i = 0;
+        while (i < .len(opt_lefts)) {
+            out = out + format_two_col_row(opt_lefts[i], opt_rights[i], col, width);
+            i = i + 1;
+        };
+    };
+
+    // 5. Commands.
+    var cn: int = .len(node.child_ids);
+    if (cn > 0) {
+        var[mut] cmd_lefts: vec[str] = {};
+        var[mut] cmd_rights: vec[str] = {};
+        var[mut] cmd_max: int = 0;
+        var[mut] has_help_sub: bol = false;
+        i = 0;
+        while (i < cn) {
+            var cid: int = node.child_ids[i];
+            var cname: str = cmd.nodes[cid].name;
+            if (cname == "help") { has_help_sub = true; };
+            var lstr: str = "  " + paint_with(cname, cfg.theme.literal, pol);
+            if (libcolr::visible_len(lstr) > cmd_max) { cmd_max = libcolr::visible_len(lstr); };
+            cmd_lefts.push(lstr);
+            cmd_rights.push(cmd.nodes[cid].about_text);
+            i = i + 1;
+        };
+        if (not has_help_sub) {
+            var hl: str = "  " + paint_with("help", cfg.theme.literal, pol);
+            if (libcolr::visible_len(hl) > cmd_max) { cmd_max = libcolr::visible_len(hl); };
+            cmd_lefts.push(hl);
+            cmd_rights.push("Print this message or the help of the given subcommand(s)");
+        };
+        out = out + "\n" + paint_with("Commands:", cfg.theme.header, pol) + "\n";
+        var col: int = compute_column_width(cmd_max, width);
+        i = 0;
+        while (i < .len(cmd_lefts)) {
+            out = out + format_two_col_row(cmd_lefts[i], cmd_rights[i], col, width);
+            i = i + 1;
+        };
+    };
+
+    // 6. Environment.
+    var[mut] env_lefts: vec[str] = {};
+    var[mut] env_rights: vec[str] = {};
+    var[mut] env_max: int = 0;
+    i = 0;
+    while (i < en) {
+        var a: Arg = eff[i];
+        if ((cfg.show_hidden or not a.hidden) and .len(a.env_var) > 0) {
+            var lstr: str = "  " + paint_with(a.env_var, cfg.theme.placeholder, pol);
+            if (libcolr::visible_len(lstr) > env_max) { env_max = libcolr::visible_len(lstr); };
+            var[mut] rstr: str = help_arg_desc([bor]a, cfg.long_mode);
+            if (.len(rstr) == 0) { rstr = "Sets " + arg_label([bor]a); };
+            if (a.has_default) {
+                rstr = rstr + " " + paint_words("[default: " + a.default_value + "]", cfg.theme.meta, pol);
+            };
+            env_lefts.push(lstr);
+            env_rights.push(rstr);
+        };
+        i = i + 1;
+    };
+    if (.len(env_lefts) > 0) {
+        out = out + "\n" + paint_with("Environment:", cfg.theme.header, pol) + "\n";
+        var col: int = compute_column_width(env_max, width);
+        i = 0;
+        while (i < .len(env_lefts)) {
+            out = out + format_two_col_row(env_lefts[i], env_rights[i], col, width);
+            i = i + 1;
+        };
+    };
+
+    // 7. Examples and after_help.
+    if (.len(node.examples) > 0) {
+        out = out + "\n" + paint_with("Examples:", cfg.theme.header, pol) + "\n";
+        i = 0;
+        while (i < .len(node.examples)) {
+            out = out + format_indented_block(node.examples[i], 2, width);
+            i = i + 1;
+        };
+    };
+    if (.len(node.after_help_text) > 0) {
+        out = out + "\n" + format_indented_block(node.after_help_text, 0, width);
+    };
+
+    return out;
+};
+
+// Styled error renderer powered by libcolr; strip_ansi(output) equals render_error_plain.
+pro[exp] render_error_styled(err[bor]: ArgError, pol[bor]: libcolr::ColorPolicy): str = {
+    if (not pol.enabled) { return render_error_plain(err); };
+    var theme: HelpTheme = help_theme_default();
+    var[mut] out: str = paint_with("error:", theme.error, pol) + " " + err.detail + "\n";
+    if (.len(err.suggestion) > 0) {
+        var styled_sugg: str = "'" + paint_with(err.suggestion, theme.literal, pol) + "'";
+        var[mut] tip_body: str = err.suggestion;
+        when (err.kind) {
+            is(ArgErrorKind::UnknownArgument) { tip_body = "a similar argument exists: " + styled_sugg; }
+            is(ArgErrorKind::UnknownSubcommand) { tip_body = "a similar subcommand exists: " + styled_sugg; }
+            is(ArgErrorKind::InvalidChoice) { tip_body = "a similar value exists: " + styled_sugg; }
+            * { }
+        };
+        out = out + "\n  " + paint_with("tip:", theme.tip, pol) + " " + tip_body + "\n";
+    };
+    if (.len(err.usage_line) > 0) {
+        out = out + "\n" + paint_with("Usage:", theme.header, pol) + " " + err.usage_line + "\n";
+    };
+    out = out + "\nFor more information, try '" + paint_with("--help", theme.literal, pol) + "'.\n";
+    return out;
+};

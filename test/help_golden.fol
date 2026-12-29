@@ -1,0 +1,152 @@
+// Golden tests for plain/styled help & error rendering, ANSI stripping, wrapping, and color policies.
+
+fun all_lines_within_width(text: str, max_w: int): bol = {
+    var lines: vec[str] = std::strn::split(text, "\n");
+    var n: int = .len(lines);
+    var[mut] i: int = 0;
+    while (i < n) {
+        if (libcolr::visible_len(lines[i]) > max_w) { return false; };
+        i = i + 1;
+    };
+    return true;
+};
+
+fun build_help_sample_cmd(): libargs::Command = {
+    return libargs::cmd_new("libbash")
+    .with_version("0.1.0")
+    .about("Bash/POSIX shell parser, linter, and formatter")
+    .long_about("Bash/POSIX shell parser, linter, and formatter with deterministic AST output and strict formatting.")
+    .arg(libargs::flag("debug").short("d").global(true).help("Enable verbose diagnostic logging across commands"))
+    .arg(libargs::option("config").short("c").value_name("PATH").env("LIBBASH_CONFIG").default_val("/etc/libbash.toml").help("Path to configuration file used by all subcommands"))
+    .example("libbash fmt --indent 2 script.sh")
+    .example("libbash check *.sh")
+    .after_help("Report bugs at https://github.com/fol-libs/libbash")
+    .subcommand(libargs::cmd_new("fmt")
+        .about("Format Bash scripts")
+        .arg(libargs::flag("write").help("Rewrite each FILE in place"))
+        .arg(libargs::option("indent").value_name("N").int_range(0, 64).default_val("4").help("Spaces per indentation level").long_help("Number of spaces per indentation level when formatting scripts without tabs"))
+        .arg(libargs::option("style").possible_values({ "posix", "bash", "compact" }).default_val("bash").help("Target shell dialect"))
+        .arg(libargs::positional("files").multiple(true).default_val("-").help("Input files or '-' for stdin")));
+};
+
+pro[] run_help_golden_tests(): int = {
+    var[mut] bad: int = 0;
+    var cmd: libargs::Command = build_help_sample_cmd();
+    var pol_plain: libcolr::ColorPolicy = libcolr::policy_plain();
+    var pol_color: libcolr::ColorPolicy = libcolr::policy_truecolor();
+    var cfg_long: libargs::HelpConfig = libargs::help_config_default();
+
+    // 1. Root plain vs styled help sections and strip_ansi(styled) == plain invariant.
+    var plain_root: str = libargs::render_help_plain([bor]cmd, 0, [bor]cfg_long);
+    var styled_root: str = libargs::render_help_styled([bor]cmd, 0, [bor]cfg_long, [bor]pol_color);
+    var styled_plain: str = libargs::render_help_styled([bor]cmd, 0, [bor]cfg_long, [bor]pol_plain);
+
+    bad = bad + expect_true("root plain help renders Header, Usage, Options, Commands, Environment, Examples, after_help",
+        std::strn::contains(plain_root, "libbash 0.1.0")
+        and std::strn::contains(plain_root, "strict formatting.")
+        and std::strn::contains(plain_root, "Usage: libbash [OPTIONS] [COMMAND]")
+        and std::strn::contains(plain_root, "Options:")
+        and std::strn::contains(plain_root, "-h, --help")
+        and std::strn::contains(plain_root, "-V, --version")
+        and std::strn::contains(plain_root, "[default: /etc/libbash.toml]")
+        and std::strn::contains(plain_root, "[env: LIBBASH_CONFIG]")
+        and std::strn::contains(plain_root, "Commands:")
+        and std::strn::contains(plain_root, "Environment:")
+        and std::strn::contains(plain_root, "Examples:")
+        and std::strn::contains(plain_root, "Report bugs at"));
+
+    bad = bad + expect_true("root styled help emits ANSI escapes and strip_ansi(styled) == plain",
+        std::strn::contains(styled_root, "\e[")
+        and libcolr::strip_ansi(styled_root) == plain_root
+        and styled_plain == plain_root);
+
+    // 2. Compact -h vs detailed --help via parse_argv.
+    var empty_env: vec[libargs::EnvPair] = {};
+    var fmt_id: int = libargs::cmd_find_child([bor]cmd, 0, "fmt");
+    var a_short_h: vec[str] = { "fmt", "-h" };
+    var a_long_h: vec[str] = { "fmt", "--help" };
+    var short_txt: str = outcome_help_text([bor]libargs::parse_argv([bor]cmd, [bor]a_short_h, [bor]empty_env));
+    var long_txt: str = outcome_help_text([bor]libargs::parse_argv([bor]cmd, [bor]a_long_h, [bor]empty_env));
+    bad = bad + expect_true("subcommand -h uses short help, --help uses long_help, omits Commands/Examples/-V",
+        std::strn::contains(short_txt, "Usage: libbash fmt [OPTIONS] [FILES]...")
+        and std::strn::contains(short_txt, "Spaces per indentation level")
+        and not std::strn::contains(short_txt, "without tabs")
+        and std::strn::contains(long_txt, "without tabs")
+        and std::strn::contains(long_txt, "[possible")
+        and std::strn::contains(long_txt, "compact]")
+        and not std::strn::contains(long_txt, "Commands:")
+        and not std::strn::contains(long_txt, "-V, --version"));
+
+    var styled_sub: str = libargs::render_help_styled([bor]cmd, fmt_id, [bor]cfg_long, [bor]pol_color);
+    var plain_sub: str = libargs::render_help_plain([bor]cmd, fmt_id, [bor]cfg_long);
+    bad = bad + expect_true("subcommand strip_ansi(styled) == plain",
+        std::strn::contains(styled_sub, "\e[") and libcolr::strip_ansi(styled_sub) == plain_sub);
+
+    // 3. Error rendering: plain + styled with tip, Usage, and strip_ansi(styled) == plain.
+    var a_typo: vec[str] = { "fmt", "--indnt" };
+    var o_typo: libargs::ParseOutcome = libargs::parse_argv([bor]cmd, [bor]a_typo, [bor]empty_env);
+    var[mut] ok_err: bol = false;
+    when (o_typo) {
+        is(libargs::ParseOutcome::Err(err)) {
+            var ep: str = libargs::render_error_plain([bor]err);
+            var es: str = libargs::render_error_styled([bor]err, [bor]pol_color);
+            var es_plain: str = libargs::render_error_styled([bor]err, [bor]pol_plain);
+            ok_err = std::strn::contains(ep, "error: unexpected argument '--indnt' found")
+            and std::strn::contains(ep, "  tip: a similar argument exists: '--indent'")
+            and std::strn::contains(ep, "Usage: libbash fmt [OPTIONS] [FILES]...")
+            and std::strn::contains(ep, "For more information, try '--help'.")
+            and std::strn::contains(es, "\e[")
+            and libcolr::strip_ansi(es) == ep
+            and es_plain == ep;
+        }
+        * { }
+    };
+    bad = bad + expect_true("error renderer matches clap format and strip_ansi(styled) == plain", ok_err);
+
+    // 4. Wrapping tests at 60, 80, and 120 columns (both plain and styled).
+    var[mut] cfg60: libargs::HelpConfig = libargs::help_config_default();
+    cfg60.width = 60;
+    var[mut] cfg80: libargs::HelpConfig = libargs::help_config_default();
+    cfg80.width = 80;
+    var[mut] cfg120: libargs::HelpConfig = libargs::help_config_default();
+    cfg120.width = 120;
+
+    var p60: str = libargs::render_help_plain([bor]cmd, 0, [bor]cfg60);
+    var s60: str = libargs::render_help_styled([bor]cmd, 0, [bor]cfg60, [bor]pol_color);
+    var p80: str = libargs::render_help_plain([bor]cmd, fmt_id, [bor]cfg80);
+    var s80: str = libargs::render_help_styled([bor]cmd, fmt_id, [bor]cfg80, [bor]pol_color);
+    var p120: str = libargs::render_help_plain([bor]cmd, fmt_id, [bor]cfg120);
+    var s120: str = libargs::render_help_styled([bor]cmd, fmt_id, [bor]cfg120, [bor]pol_color);
+
+    bad = bad + expect_true("wrapped lines stay within width at 60, 80, and 120 cols (plain & styled)",
+        all_lines_within_width(p60, 60)
+        and all_lines_within_width(s60, 60)
+        and libcolr::strip_ansi(s60) == p60
+        and all_lines_within_width(p80, 80)
+        and all_lines_within_width(s80, 80)
+        and libcolr::strip_ansi(s80) == p80
+        and all_lines_within_width(p120, 120)
+        and all_lines_within_width(s120, 120)
+        and libcolr::strip_ansi(s120) == p120);
+
+    // 5. Color policy precedence (NO_COLOR, CLICOLOR=0, CLICOLOR_FORCE=1, non-TTY) & width clamping.
+    var p_no_color: libcolr::ColorPolicy = libcolr::detect_policy_from_env("1", "", "", "", "xterm-256color", "truecolor", "", "", true, libcolr::OVERRIDE_AUTO);
+    var p_cli0: libcolr::ColorPolicy = libcolr::detect_policy_from_env("", "0", "", "", "xterm-256color", "truecolor", "", "", true, libcolr::OVERRIDE_AUTO);
+    var p_force: libcolr::ColorPolicy = libcolr::detect_policy_from_env("1", "0", "1", "", "xterm-256color", "truecolor", "", "", false, libcolr::OVERRIDE_AUTO);
+    var p_notty: libcolr::ColorPolicy = libcolr::detect_policy_from_env("", "", "", "", "xterm-256color", "truecolor", "", "", false, libcolr::OVERRIDE_AUTO);
+    var p_never: libcolr::ColorPolicy = libargs::resolve_color_policy(libargs::ColorMode::Never);
+    var p_always: libcolr::ColorPolicy = libargs::resolve_color_policy(libargs::ColorMode::Always);
+
+    bad = bad + expect_true("color policy respects NO_COLOR, CLICOLOR=0, CLICOLOR_FORCE=1, non-TTY, ColorMode",
+        (not p_no_color.enabled)
+        and (not p_cli0.enabled)
+        and p_force.enabled
+        and (not p_notty.enabled)
+        and (not p_never.enabled)
+        and p_always.enabled
+        and libargs::detect_term_width(20) == 40
+        and libargs::detect_term_width(72) == 72
+        and libargs::detect_term_width(240) == 160);
+
+    return bad;
+};

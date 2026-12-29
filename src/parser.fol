@@ -1,5 +1,30 @@
 // Pure POSIX/GNU argv parser with subcommand dispatch, globals, env/defaults, and constraints.
 
+typ DetailedParse: rec = {
+    outcome: ParseOutcome,
+    help_cmd_id: int,
+    help_long: bol,
+};
+
+fun detailed_plain(o: ParseOutcome): DetailedParse = {
+    return { outcome = o, help_cmd_id = 0, help_long = false };
+};
+
+fun detailed_help(cmd[bor]: Command, target_id: int, long_mode: bol): DetailedParse = {
+    var[mut] cfg: HelpConfig = help_config_default();
+    cfg.long_mode = long_mode;
+    if (target_id >= 0 and target_id < .len(cmd.nodes) and cmd.nodes[target_id].help_width > 0) {
+        cfg.width = cmd.nodes[target_id].help_width;
+    } else if (.len(cmd.nodes) > 0 and cmd.nodes[0].help_width > 0) {
+        cfg.width = cmd.nodes[0].help_width;
+    };
+    return {
+        outcome = ParseOutcome::Help(render_help_plain(cmd, target_id, [bor]cfg)),
+        help_cmd_id = target_id,
+        help_long = long_mode,
+    };
+};
+
 fun make_arg_error(
     kind: ArgErrorKind,
     cmd[bor]: Command,
@@ -15,7 +40,7 @@ fun make_arg_error(
         subject = subject,
         detail = detail,
         suggestion = suggestion,
-        usage_line = parser_usage_line(cmd, cmd_id),
+        usage_line = render_usage_plain(cmd, cmd_id),
     };
 };
 
@@ -24,73 +49,6 @@ fun opt_str_or_empty(v: opt[str]): str = {
         on (s) { return s; }
         * { return ""; }
     };
-};
-
-fun parser_usage_line(cmd[bor]: Command, cmd_id: int): str = {
-    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
-    var node: CommandNode = cmd.nodes[cmd_id];
-    if (.len(node.usage_override) > 0) { return node.usage_override; };
-    var[mut] line: str = cmd_full_path(cmd, cmd_id);
-    var eff: vec[Arg] = cmd_effective_args(cmd, cmd_id);
-    var k_pos: ArgKind = ArgKind::Positional;
-    var[mut] has_opts: bol = not node.disable_help_flag;
-    var en: int = .len(eff);
-    var[mut] i: int = 0;
-    while (i < en) {
-        if (not eff[i].hidden and not arg_kind_eq([bor]eff[i].kind, [bor]k_pos)) {
-            has_opts = true;
-        };
-        i = i + 1;
-    };
-    if (has_opts) { line = line + " [OPTIONS]"; };
-    i = 0;
-    while (i < en) {
-        var a: Arg = eff[i];
-        if (not a.hidden and arg_kind_eq([bor]a.kind, [bor]k_pos)) {
-            var[mut] vname: str = a.value_name;
-            if (.len(vname) == 0) { vname = ascii_upper(a.id); };
-            if (a.required) {
-                line = line + " <" + vname + ">";
-            } else {
-                line = line + " [" + vname + "]";
-            };
-            if (a.multiple or a.max_args == 0 - 1) { line = line + "..."; };
-        };
-        i = i + 1;
-    };
-    if (.len(node.child_ids) > 0) {
-        if (node.subcommand_required) {
-            line = line + " <COMMAND>";
-        } else {
-            line = line + " [COMMAND]";
-        };
-    };
-    return line;
-};
-
-fun parser_basic_help(cmd[bor]: Command, cmd_id: int, long_mode: bol): str = {
-    if (cmd_id < 0 or cmd_id >= .len(cmd.nodes)) { return ""; };
-    var node: CommandNode = cmd.nodes[cmd_id];
-    var[mut] out: str = "";
-    var[mut] about: str = node.about_text;
-    if (long_mode and .len(node.long_about_text) > 0) { about = node.long_about_text; };
-    if (.len(about) > 0) { out = out + about + "\n\n"; };
-    out = out + "Usage: " + parser_usage_line(cmd, cmd_id) + "\n";
-    var cn: int = .len(node.child_ids);
-    if (cn > 0) {
-        out = out + "\nCommands:\n";
-        var[mut] ci: int = 0;
-        while (ci < cn) {
-            var cid: int = node.child_ids[ci];
-            out = out + "  " + cmd.nodes[cid].name;
-            if (.len(cmd.nodes[cid].about_text) > 0) {
-                out = out + "  " + cmd.nodes[cid].about_text;
-            };
-            out = out + "\n";
-            ci = ci + 1;
-        };
-    };
-    return out;
 };
 
 fun empty_parsed_arg(id: str): ParsedArg = {
@@ -696,10 +654,10 @@ fun validate_constraints(cmd[bor]: Command, frames[bor]: vec[MatchFrame]): opt[A
     return nil;
 };
 
-// Pure POSIX/GNU argv parser entry point.
-fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPair]): ParseOutcome = {
+// Pure POSIX/GNU argv parser preserving active help target metadata for styled OS wrappers.
+fun parse_argv_detailed(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPair]): DetailedParse = {
     if (.len(cmd.nodes) == 0) {
-        return ParseOutcome::Err({
+        return detailed_plain(ParseOutcome::Err({
             kind = ArgErrorKind::InvalidSpec,
             command_id = 0,
             command_path = "",
@@ -707,7 +665,7 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
             detail = "command has no root node",
             suggestion = "",
             usage_line = "",
-        });
+        }));
     };
 
     var[mut] frames: vec[MatchFrame] = {};
@@ -753,10 +711,10 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
             };
 
             if (not node.disable_help_flag and name == "help" and not has_eq) {
-                return ParseOutcome::Help(parser_basic_help(cmd, active_cid, true));
+                return detailed_help(cmd, active_cid, true);
             };
             if (active_cid == 0 and .len(node.version_text) > 0 and not node.disable_version_flag and name == "version" and not has_eq) {
-                return ParseOutcome::Version(node.name + " " + node.version_text);
+                return detailed_plain(ParseOutcome::Version(node.name + " " + node.version_text));
             };
 
             var aidx: int = find_long_arg([bor]eff, name);
@@ -765,7 +723,7 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                 var nidx: int = find_negatable_flag([bor]eff, pos_name);
                 if (nidx >= 0) {
                     if (has_eq) {
-                        return ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "flag '--" + name + "' does not accept a value", ""));
+                        return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "flag '--" + name + "' does not accept a value", "")));
                     };
                     var fidx: int = frame_find_arg([bor]frames[active_idx], eff[nidx].id);
                     frames[active_idx].args[fidx].present = true;
@@ -786,7 +744,7 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                     treat_as_positional = true;
                 } else {
                     var tip: str = opt_str_or_empty(suggest_flag(cmd, active_cid, "--" + name));
-                    return ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownArgument, cmd, active_cid, "--" + name, "unexpected argument '--" + name + "' found", tip));
+                    return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownArgument, cmd, active_cid, "--" + name, "unexpected argument '--" + name + "' found", tip)));
                 };
             };
 
@@ -803,7 +761,7 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                                 frames[active_idx].args[fidx].source = ValueSource::Cli;
                             }
                             * {
-                                return ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "invalid boolean value '" + attached + "' for '--" + name + "'", ""));
+                                return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "invalid boolean value '" + attached + "' for '--" + name + "'", "")));
                             }
                         };
                     } else {
@@ -816,7 +774,7 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                     handled = true;
                 } else if (arg_kind_eq([bor]a.kind, [bor]k_cnt)) {
                     if (has_eq) {
-                        return ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "count flag '--" + name + "' does not accept a value", ""));
+                        return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::InvalidValue, cmd, active_cid, "--" + name, "count flag '--" + name + "' does not accept a value", "")));
                     };
                     frames[active_idx].args[fidx].present = true;
                     frames[active_idx].args[fidx].occurrences = frames[active_idx].args[fidx].occurrences + 1;
@@ -832,9 +790,9 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                         if (next_i >= argc or not can_consume_value([bor]a, [bor]node, argv[next_i])) {
                             var lbl: str = arg_label([bor]a);
                             if (.len(raw_vals) == 0) {
-                                return ParseOutcome::Err(make_arg_error(ArgErrorKind::MissingValue, cmd, active_cid, lbl, "a value is required for '" + lbl + "' but none was supplied", ""));
+                                return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::MissingValue, cmd, active_cid, lbl, "a value is required for '" + lbl + "' but none was supplied", "")));
                             };
-                            return ParseOutcome::Err(make_arg_error(ArgErrorKind::TooFewValues, cmd, active_cid, lbl, "too few values for '" + lbl + "'", ""));
+                            return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::TooFewValues, cmd, active_cid, lbl, "too few values for '" + lbl + "'", "")));
                         };
                         raw_vals.push(argv[next_i]);
                         next_i = next_i + 1;
@@ -851,7 +809,7 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                     var rres: RecordRes = record_values(cmd, active_cid, [bor]a, frames[active_idx].args[fidx], [bor]raw_vals, ValueSource::Cli);
                     when (rres) {
                         is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
-                        is(RecordRes::Err(err)) { return ParseOutcome::Err(err); }
+                        is(RecordRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
                     };
                     i = next_i;
                     handled = true;
@@ -876,10 +834,10 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
             while (k < tlen) {
                 var ch: str = std::strn::sub(tok, k, 1);
                 if (not node.disable_help_flag and not node.disable_help_short and ch == "h") {
-                    return ParseOutcome::Help(parser_basic_help(cmd, active_cid, false));
+                    return detailed_help(cmd, active_cid, false);
                 };
                 if (active_cid == 0 and .len(node.version_text) > 0 and not node.disable_version_flag and ch == "V") {
-                    return ParseOutcome::Version(node.name + " " + node.version_text);
+                    return detailed_plain(ParseOutcome::Version(node.name + " " + node.version_text));
                 };
                 var aidx: int = find_short_arg([bor]eff, ch);
                 if (aidx < 0) {
@@ -891,7 +849,7 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                         treat_as_positional = true;
                         break;
                     };
-                    return ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownArgument, cmd, active_cid, "-" + ch, "unexpected argument '-" + ch + "' found", ""));
+                    return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownArgument, cmd, active_cid, "-" + ch, "unexpected argument '-" + ch + "' found", "")));
                 };
                 var a: Arg = eff[aidx];
                 var fidx: int = frame_find_arg([bor]frames[active_idx], a.id);
@@ -918,9 +876,9 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                         if (next_i >= argc or not can_consume_value([bor]a, [bor]node, argv[next_i])) {
                             var lbl: str = arg_label([bor]a);
                             if (.len(raw_vals) == 0) {
-                                return ParseOutcome::Err(make_arg_error(ArgErrorKind::MissingValue, cmd, active_cid, lbl, "a value is required for '" + lbl + "' but none was supplied", ""));
+                                return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::MissingValue, cmd, active_cid, lbl, "a value is required for '" + lbl + "' but none was supplied", "")));
                             };
-                            return ParseOutcome::Err(make_arg_error(ArgErrorKind::TooFewValues, cmd, active_cid, lbl, "too few values for '" + lbl + "'", ""));
+                            return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::TooFewValues, cmd, active_cid, lbl, "too few values for '" + lbl + "'", "")));
                         };
                         raw_vals.push(argv[next_i]);
                         next_i = next_i + 1;
@@ -937,7 +895,7 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                     var rres: RecordRes = record_values(cmd, active_cid, [bor]a, frames[active_idx].args[fidx], [bor]raw_vals, ValueSource::Cli);
                     when (rres) {
                         is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
-                        is(RecordRes::Err(err)) { return ParseOutcome::Err(err); }
+                        is(RecordRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
                     };
                     break;
                 };
@@ -958,12 +916,12 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                     var nxt_cid: int = cmd_find_child(cmd, target_id, sub_tok);
                     if (nxt_cid < 0) {
                         var tip: str = opt_str_or_empty(suggest_subcommand(cmd, target_id, sub_tok));
-                        return ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownSubcommand, cmd, target_id, sub_tok, "unrecognized subcommand '" + sub_tok + "'", tip));
+                        return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownSubcommand, cmd, target_id, sub_tok, "unrecognized subcommand '" + sub_tok + "'", tip)));
                     };
                     target_id = nxt_cid;
                     hi = hi + 1;
                 };
-                return ParseOutcome::Help(parser_basic_help(cmd, target_id, true));
+                return detailed_help(cmd, target_id, true);
             };
             var cid: int = cmd_find_child(cmd, active_cid, tok);
             if (cid >= 0) {
@@ -989,7 +947,7 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
             var rres: RecordRes = record_values(cmd, active_cid, [bor]pa_spec, frames[active_idx].args[fidx], [bor]toks, ValueSource::Cli);
             when (rres) {
                 is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
-                is(RecordRes::Err(err)) { return ParseOutcome::Err(err); }
+                is(RecordRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
             };
             seen_pos = true;
             if (is_var and node.trailing_var_arg) {
@@ -1001,7 +959,7 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                     var tres: RecordRes = record_values(cmd, active_cid, [bor]pa_spec, frames[active_idx].args[fidx], [bor]rem_toks, ValueSource::Cli);
                     when (tres) {
                         is(RecordRes::Ok(upd)) { frames[active_idx].args[fidx] = upd; }
-                        is(RecordRes::Err(err)) { return ParseOutcome::Err(err); }
+                        is(RecordRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
                     };
                     frames[active_idx].raw_trailing.push(rem);
                     ti = ti + 1;
@@ -1034,9 +992,9 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
                 break;
             } else if (not after_dd and .len(node.child_ids) > 0) {
                 var tip: str = opt_str_or_empty(suggest_subcommand(cmd, active_cid, tok));
-                return ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownSubcommand, cmd, active_cid, tok, "unrecognized subcommand '" + tok + "'", tip));
+                return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::UnknownSubcommand, cmd, active_cid, tok, "unrecognized subcommand '" + tok + "'", tip)));
             } else {
-                return ParseOutcome::Err(make_arg_error(ArgErrorKind::UnexpectedPositional, cmd, active_cid, tok, "unexpected argument '" + tok + "' found", ""));
+                return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::UnexpectedPositional, cmd, active_cid, tok, "unexpected argument '" + tok + "' found", "")));
             };
         };
     };
@@ -1045,12 +1003,17 @@ fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPai
     var env_res: FramesRes = apply_env_and_defaults(cmd, frames, env);
     when (env_res) {
         is(FramesRes::Ok(upd_frames)) { frames = upd_frames; }
-        is(FramesRes::Err(err)) { return ParseOutcome::Err(err); }
+        is(FramesRes::Err(err)) { return detailed_plain(ParseOutcome::Err(err)); }
     };
     var con_err: opt[ArgError] = validate_constraints(cmd, [bor]frames);
     when (con_err) {
-        on (err) { return ParseOutcome::Err(err); }
+        on (err) { return detailed_plain(ParseOutcome::Err(err)); }
         * { }
     };
-    return ParseOutcome::Ok({ frames = frames, cursor = 0 });
+    return detailed_plain(ParseOutcome::Ok({ frames = frames, cursor = 0 }));
+};
+
+// Pure POSIX/GNU argv parser entry point.
+fun[exp] parse_argv(cmd[bor]: Command, argv[bor]: vec[str], env[bor]: vec[EnvPair]): ParseOutcome = {
+    return parse_argv_detailed(cmd, argv, env).outcome;
 };

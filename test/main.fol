@@ -1,4 +1,5 @@
 use std: pkg = {"std"};
+use libcolr: pkg = {"libcolr"};
 use libargs: loc = {"../src"};
 
 pro[] expect_true(label: str, ok: bol): int = {
@@ -20,6 +21,7 @@ pro[] main(): int = {
     bad = bad + run_parse_subcmd_tests();
     bad = bad + run_parse_constraints_tests();
     bad = bad + run_suggest_tests();
+    bad = bad + run_help_golden_tests();
     var _f: str = std::io::echo_str("failures: " + std::fmt::int_to_str(bad));
     return bad;
 };

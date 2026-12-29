@@ -1,0 +1,118 @@
+// Hosted OS shell wrappers: color policy, terminal width, argv/env collection, and run_or_exit.
+
+pro[exp] resolve_color_policy(mode: ColorMode): libcolr::ColorPolicy = {
+    when (mode) {
+        is(ColorMode::Never) { return libcolr::policy_plain(); }
+        is(ColorMode::Always) { return libcolr::detect_policy_with_override(libcolr::OVERRIDE_FORCE_ON); }
+        is(ColorMode::Auto) { return libcolr::detect_policy(); }
+    };
+};
+
+// Detect terminal width: explicit override > $COLUMNS > stdout TTY ioctl > 80, clamped 40..160.
+pro[exp] detect_term_width(cmd_override: int): int = {
+    if (cmd_override > 0) { return clamp_help_width(cmd_override); };
+    var cols_s: str = std::os::env("COLUMNS");
+    if (.len(cols_s) > 0) {
+        when (parse_int_strict(std::strn::trim(cols_s))) {
+            on (cols_n) {
+                if (cols_n > 0) { return clamp_help_width(cols_n); };
+            }
+            * { }
+        };
+    };
+    if (std::term::isatty(std::term::STDOUT)) {
+        var sz: vec[int] = std::term::tty_size(std::term::STDOUT);
+        if (.len(sz) >= 2 and sz[0] > 0) {
+            return clamp_help_width(sz[0]);
+        };
+    };
+    return 80;
+};
+
+// Collect process command-line arguments skipping argv[0].
+pro[exp] collect_os_argv(): vec[str] = {
+    var argc: int = std::os::arg_count();
+    var[mut] out: vec[str] = {};
+    var[mut] i: int = 1;
+    while (i < argc) {
+        out.push(std::os::arg(i));
+        i = i + 1;
+    };
+    return out;
+};
+
+// Collect non-empty process environment variables referenced by any arg in the Command tree.
+pro[exp] collect_os_env(cmd[bor]: Command): vec[EnvPair] = {
+    var[mut] out: vec[EnvPair] = {};
+    var[mut] seen: vec[str] = {};
+    var n: int = .len(cmd.nodes);
+    var[mut] nid: int = 0;
+    while (nid < n) {
+        var args: vec[Arg] = cmd.nodes[nid].args;
+        var an: int = .len(args);
+        var[mut] ai: int = 0;
+        while (ai < an) {
+            var k: str = args[ai].env_var;
+            if (.len(k) > 0 and not str_vec_contains([bor]seen, k)) {
+                seen.push(k);
+                var v: str = std::os::env(k);
+                if (.len(v) > 0) {
+                    out.push({ key = k, val = v });
+                };
+            };
+            ai = ai + 1;
+        };
+        nid = nid + 1;
+    };
+    return out;
+};
+
+pro[exp] parse_os_with_policy(cmd[bor]: Command, pol[bor]: libcolr::ColorPolicy): ParseOutcome = {
+    var argv: vec[str] = collect_os_argv();
+    var env: vec[EnvPair] = collect_os_env(cmd);
+    var det: DetailedParse = parse_argv_detailed(cmd, [bor]argv, [bor]env);
+    when (det.outcome) {
+        is(ParseOutcome::Help(_plain)) {
+            var[mut] cfg: HelpConfig = help_config_default();
+            cfg.long_mode = det.help_long;
+            var[mut] ov_w: int = 0;
+            if (det.help_cmd_id >= 0 and det.help_cmd_id < .len(cmd.nodes)) {
+                ov_w = cmd.nodes[det.help_cmd_id].help_width;
+            };
+            if (ov_w <= 0 and .len(cmd.nodes) > 0) { ov_w = cmd.nodes[0].help_width; };
+            cfg.width = detect_term_width(ov_w);
+            return ParseOutcome::Help(render_help_styled(cmd, det.help_cmd_id, [bor]cfg, pol));
+        }
+        * { return det.outcome; }
+    };
+};
+
+pro[exp] parse_os(cmd[bor]: Command): ParseOutcome = {
+    var[mut] mode: ColorMode = ColorMode::Auto;
+    if (.len(cmd.nodes) > 0) { mode = cmd.nodes[0].color_mode; };
+    var pol: libcolr::ColorPolicy = resolve_color_policy(mode);
+    return parse_os_with_policy(cmd, [bor]pol);
+};
+
+// Parse process argv, print styled help/version to stdout or error to stderr, and return Matches on Ok.
+pro[exp] run_or_exit(cmd[bor]: Command): opt[Matches] = {
+    var[mut] mode: ColorMode = ColorMode::Auto;
+    if (.len(cmd.nodes) > 0) { mode = cmd.nodes[0].color_mode; };
+    var pol: libcolr::ColorPolicy = resolve_color_policy(mode);
+    var outcome: ParseOutcome = parse_os_with_policy(cmd, [bor]pol);
+    when (outcome) {
+        is(ParseOutcome::Ok(m)) { return m; }
+        is(ParseOutcome::Help(text)) {
+            var _w: str = std::io::write(text);
+            return nil;
+        }
+        is(ParseOutcome::Version(text)) {
+            var _w: str = std::io::write(text + "\n");
+            return nil;
+        }
+        is(ParseOutcome::Err(err)) {
+            var _e: str = std::io::write_err(render_error_styled([bor]err, [bor]pol));
+            return nil;
+        }
+    };
+};
