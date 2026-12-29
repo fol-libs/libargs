@@ -24,7 +24,7 @@ oslo make fmt       # format all FOL files
 oslo make check     # typecheck and verify proofs
 oslo make test      # run test suite
 oslo make verify    # fmt-check + check + test
-oslo make build     # build static library + CLI into .fol/install/
+oslo make build     # build static library into .fol/install/
 ```
 
 ## License
