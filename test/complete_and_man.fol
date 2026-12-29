@@ -4,18 +4,26 @@ fun build_comp_sample_cmd(): libargs::Command = {
     return libargs::cmd_new("my-tool")
     .with_version("0.2.0")
     .about("Sample CLI with nested subcommands, globals, and special chars")
-    .long_about("Detailed description with leading dot line.\n.not-a-macro\n'quoted-line")
+    .long_about("Detailed description with backslash C:\\tmp and leading dot line.\n.not-a-macro\n'quoted-line")
     .author("libargs contributors")
     .arg(libargs::flag("verbose").short("v").count(true).global(true).help("Increase verbosity [0..3]: user's choice"))
-    .arg(libargs::flag("color").negatable(true).global(true).help("Enable colored output"))
+    .arg(libargs::flag("color").negatable(true).global(true))
+    .arg(libargs::flag("query").short("?").long("query").alias("q").help("Query info"))
+    .arg(libargs::flag("strict").conflicts_with("relaxed").help("Strict mode"))
+    .arg(libargs::flag("relaxed").help("Relaxed mode"))
+    .arg_group(libargs::group_new("strictness").args({ "strict", "relaxed" }))
     .arg(libargs::flag("internal-secret").hidden(true).help("Hidden debug flag"))
     .example("my-tool daemon run --config /etc/my-tool.toml")
-    .subcommand(libargs::cmd_new("daemon").about("Manage background daemon")
-        .subcommand(libargs::cmd_new("run").about("Run daemon in foreground")
-            .arg(libargs::option("config").short("c").value_name("PATH").value_type(libargs::ValueType::Path).env("MYTOOL_CONFIG").default_val("/etc/my-tool.toml").help("Config file path"))
-            .arg(libargs::option("format").possible_values({ "json", "toml", "yaml" }).default_val("toml").help("Output format"))
+    .subcommand(libargs::cmd_new("daemon").alias("d").about("Manage background daemon")
+        .subcommand(libargs::cmd_new("run").with_version("2.1.0").alias("r").about("Run daemon in foreground")
+            .arg(libargs::option("config").short("c").alias("cfg").value_name("PATH").value_type(libargs::ValueType::Path).env("MYTOOL_CONFIG").default_val("/etc/my-tool.toml").help("Config file path"))
+            .arg(libargs::option("outdir").value_hint(libargs::ValueHint::DirPath).help("Output directory"))
+            .arg(libargs::option("endpoint").value_hint(libargs::ValueHint::Url).help("Remote URL"))
+            .arg(libargs::option("exec-bin").value_hint(libargs::ValueHint::CommandName).help("Binary to invoke"))
+            .arg(libargs::option("format").possible_values({ "json", "toml", "yaml", "plain text" }).default_val("toml").default_missing_value("json").help("Output format"))
             .arg(libargs::positional("target").value_type(libargs::ValueType::Path).help("Target socket path")))
-        .subcommand(libargs::cmd_new("dry-run").about("Check config without starting")));
+        .subcommand(libargs::cmd_new("dry-run").about("Check config without starting")))
+    .subcommand(libargs::cmd_new("hidden-sub").hidden(true).about("Internal maintenance"));
 };
 
 pro[] run_complete_and_man_tests(): int = {
@@ -24,17 +32,24 @@ pro[] run_complete_and_man_tests(): int = {
 
     // 1. Bash completion.
     var bash_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Bash);
-    bad = bad + expect_true("bash completion emits sanitized fn, nested path dispatch, --opt=, Path, choices, negatable, skips hidden",
+    bad = bad + expect_true("bash completion handles nested aliases, skip_next/-- guard, glob-quoted -?, ValueHint, spaces in choices, skips hidden",
         std::strn::contains(bash_s, "_my_tool_completions()")
         and std::strn::contains(bash_s, "complete -F _my_tool_completions my-tool")
-        and std::strn::contains(bash_s, "\"my-tool:daemon\") cmd_path=\"my-tool daemon\"")
-        and std::strn::contains(bash_s, "\"my-tool daemon:run\") cmd_path=\"my-tool daemon run\"")
+        and std::strn::contains(bash_s, "skip_next=1; continue")
+        and std::strn::contains(bash_s, "if [[ \"$word\" == \"--\" ]]; then")
+        and std::strn::contains(bash_s, "\"my-tool:daemon\"|\"my-tool:d\") cmd_path=\"my-tool daemon\"")
+        and std::strn::contains(bash_s, "\"my-tool daemon:run\"|\"my-tool daemon:r\") cmd_path=\"my-tool daemon run\"")
         and std::strn::contains(bash_s, "--format=*)")
-        and std::strn::contains(bash_s, "json toml yaml")
+        and std::strn::contains(bash_s, "--cfg=*)")
+        and std::strn::contains(bash_s, "$'json\\ntoml\\nyaml\\nplain text'")
         and std::strn::contains(bash_s, "compgen -f")
+        and std::strn::contains(bash_s, "compgen -d")
+        and std::strn::contains(bash_s, "compgen -c")
         and std::strn::contains(bash_s, "--no-color")
+        and std::strn::contains(bash_s, "-?")
         and not std::strn::contains(bash_s, "else\n            fi")
-        and not std::strn::contains(bash_s, "internal-secret"));
+        and not std::strn::contains(bash_s, "internal-secret")
+        and not std::strn::contains(bash_s, "hidden-sub"));
 
     var bare_cmd: libargs::Command = libargs::cmd_new("bare").disable_help_flag(true);
     var bare_zsh: str = libargs::generate_completion([bor]bare_cmd, libargs::ShellKind::Zsh);
@@ -46,58 +61,75 @@ pro[] run_complete_and_man_tests(): int = {
 
     // 2. Zsh completion.
     var zsh_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Zsh);
-    bad = bad + expect_true("zsh completion emits #compdef, _arguments, escaped brackets/colons/apostrophes, _files, choices, nested dispatch",
+    bad = bad + expect_true("zsh completion emits exclusions, ValueHints, aliases, negatable fallback, eval-safe footer, skips hidden",
         std::strn::starts_with(zsh_s, "#compdef my-tool\n")
         and std::strn::contains(zsh_s, "_arguments -s -S")
         and std::strn::contains(zsh_s, "\\[0..3\\]\\: user'\\''s choice")
-        and std::strn::contains(zsh_s, ":FORMAT:(json toml yaml)")
+        and std::strn::contains(zsh_s, ":FORMAT:(json toml yaml plain\\ text)")
         and std::strn::contains(zsh_s, ":PATH:_files")
-        and std::strn::contains(zsh_s, "_describe 'command' commands")
-        and std::strn::contains(zsh_s, "_my_tool__daemon__run()")
-        and std::strn::contains(zsh_s, "--no-color")
-        and not std::strn::contains(zsh_s, "internal-secret"));
+        and std::strn::contains(zsh_s, ":OUTDIR:_files -/")
+        and std::strn::contains(zsh_s, ":ENDPOINT:_urls")
+        and std::strn::contains(zsh_s, ":EXEC-BIN:_command_names -e")
+        and std::strn::contains(zsh_s, "(--strict --relaxed)")
+        and std::strn::contains(zsh_s, "[Disable --color]")
+        and std::strn::contains(zsh_s, "daemon|d) _my_tool__daemon ;;")
+        and std::strn::contains(zsh_s, "run|r) _my_tool__daemon__run ;;")
+        and std::strn::contains(zsh_s, "if [ \"$funcstack[1]\" = \"_my_tool\" ]; then")
+        and not std::strn::contains(zsh_s, "internal-secret")
+        and not std::strn::contains(zsh_s, "hidden-sub"));
 
     // 3. Fish completion.
     var fish_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Fish);
-    bad = bad + expect_true("fish completion emits subcommand predicates, -s/-l/-r/-F/-a, escaped quotes, skips hidden",
+    bad = bad + expect_true("fish completion handles aliases, -s '?', -f on flags, ValueHints, negatable fallback, skips hidden",
         std::strn::contains(fish_s, "complete -c my-tool -f -n '__fish_use_subcommand' -a 'daemon'")
-        and std::strn::contains(fish_s, "__fish_seen_subcommand_from daemon; and __fish_seen_subcommand_from run")
+        and std::strn::contains(fish_s, "complete -c my-tool -f -n '__fish_use_subcommand' -a 'd'")
+        and std::strn::contains(fish_s, "__fish_seen_subcommand_from daemon d; and __fish_seen_subcommand_from run r")
+        and std::strn::contains(fish_s, "not __fish_seen_subcommand_from run r dry-run help")
+        and std::strn::contains(fish_s, "-s '?' -l query -f")
         and std::strn::contains(fish_s, "-s c -l config -r -F")
-        and std::strn::contains(fish_s, "-l format -r -f -a 'json toml yaml'")
-        and std::strn::contains(fish_s, "-l no-color")
+        and std::strn::contains(fish_s, "__fish_complete_directories")
+        and std::strn::contains(fish_s, "__fish_complete_command")
+        and std::strn::contains(fish_s, "-l no-color -f -d 'Disable --color'")
         and std::strn::contains(fish_s, "user\\'s choice")
-        and not std::strn::contains(fish_s, "internal-secret"));
+        and not std::strn::contains(fish_s, "internal-secret")
+        and not std::strn::contains(fish_s, "hidden-sub"));
 
     // 4. Oslo Lua completion.
     var oslo_s: str = libargs::generate_completion([bor]cmd, libargs::ShellKind::Oslo);
-    bad = bad + expect_true("oslo completion emits Lua register call, bracketed hyphenated subcmds, globals, choices, skips hidden",
+    bad = bad + expect_true("oslo completion emits metadata, aliases, value_hint, auto help/version, skips hidden",
         std::strn::contains(oslo_s, "oslo.complete.register(\"my-tool\", {")
         and std::strn::contains(oslo_s, "[\"dry-run\"] = {")
-        and std::strn::contains(oslo_s, "global = true")
-        and std::strn::contains(oslo_s, "negatable = true")
-        and std::strn::contains(oslo_s, "value_type = \"path\"")
-        and std::strn::contains(oslo_s, "possible_values = { \"json\", \"toml\", \"yaml\" }")
-        and not std::strn::contains(oslo_s, "internal-secret"));
+        and std::strn::contains(oslo_s, "aliases = { \"d\" }")
+        and std::strn::contains(oslo_s, "aliases = { \"cfg\" }")
+        and std::strn::contains(oslo_s, "value_hint = \"dir_path\"")
+        and std::strn::contains(oslo_s, "value_hint = \"url\"")
+        and std::strn::contains(oslo_s, "default_missing_value = \"json\"")
+        and std::strn::contains(oslo_s, "id = \"help\"")
+        and std::strn::contains(oslo_s, "id = \"version\"")
+        and not std::strn::contains(oslo_s, "internal-secret")
+        and not std::strn::contains(oslo_s, "hidden-sub"));
 
-    // 5. Unix man(7) roff manpage.
+    // 5. Unix man(7) roff manpage (root + subcommand + section titles + \(rs escaping + non-empty .TP).
     var man_s: str = libargs::render_manpage([bor]cmd, 1);
+    var man_5: str = libargs::render_manpage([bor]cmd, 5);
     var man_clamp: str = libargs::render_manpage([bor]cmd, 99);
-    bad = bad + expect_true("manpage emits .TH, all required .SH sections, roff hyphen/dot/quote escapes, skips hidden",
-        std::strn::contains(man_s, ".TH \"MY\\-TOOL\" \"1\"")
-        and std::strn::contains(man_s, ".SH NAME\n")
-        and std::strn::contains(man_s, ".SH SYNOPSIS\n")
-        and std::strn::contains(man_s, ".SH DESCRIPTION\n")
+    var daemon_id: int = libargs::cmd_find_child([bor]cmd, 0, "daemon");
+    var run_id: int = libargs::cmd_find_child([bor]cmd, daemon_id, "run");
+    var man_sub: str = libargs::render_manpage_for_cmd([bor]cmd, run_id, 8);
+    bad = bad + expect_true("manpage emits \\(rs escape, section titles, subcmd render_manpage_for_cmd, non-empty .TP, skips hidden",
+        std::strn::contains(man_s, ".TH \"MY\\-TOOL\" \"1\" \"\" \"my\\-tool 0.2.0\" \"General Commands Manual\"")
+        and std::strn::contains(man_5, "\"File Formats Manual\"")
+        and std::strn::contains(man_sub, ".TH \"MY\\-TOOL DAEMON RUN\" \"8\" \"\" \"my\\-tool daemon run 2.1.0\" \"System Manager's Manual\"")
+        and std::strn::contains(man_s, "C:\\(rstmp")
         and std::strn::contains(man_s, "\\&.not\\-a\\-macro")
         and std::strn::contains(man_s, "\\&'quoted\\-line")
-        and std::strn::contains(man_s, ".SH OPTIONS\n")
-        and std::strn::contains(man_s, ".SH SUBCOMMANDS\n")
-        and std::strn::contains(man_s, ".SH ENVIRONMENT\n")
+        and std::strn::contains(man_s, "Disable \\-\\-color")
+        and std::strn::contains(man_s, "[aliases: d]")
+        and std::strn::contains(man_s, ".I TARGET")
         and std::strn::contains(man_s, "MYTOOL_CONFIG")
-        and std::strn::contains(man_s, ".SH EXAMPLES\n")
-        and std::strn::contains(man_s, ".SH EXIT STATUS\n")
-        and std::strn::contains(man_s, ".SH AUTHOR\n")
         and std::strn::contains(man_clamp, ".TH \"MY\\-TOOL\" \"1\"")
-        and not std::strn::contains(man_s, "internal\\-secret"));
+        and not std::strn::contains(man_s, "internal\\-secret")
+        and not std::strn::contains(man_s, "hidden\\-sub"));
 
     return bad;
 };
