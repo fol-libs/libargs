@@ -1,7 +1,7 @@
 # Migration Guide
 
 This chapter shows how downstream FOL CLIs replace hand-rolled `while (i < argc)`
-loops with declarative `libargs` specifications.
+loops with declarative `libargs` specifications and `run_outcome`.
 
 ## Pattern 1: Mutual Exclusion, Bounded Ints & Stdin `-` (`libbash`)
 
@@ -10,7 +10,9 @@ fun build_libbash_cli(): libargs::Command = {
     return libargs::cmd_new("libbash")
         .with_version("0.1.0")
         .about("Bash/POSIX shell parser, linter, and formatter")
+        .arg_required_else_help(true)
         .subcommand(libargs::cmd_new("fmt")
+            .alias("format")
             .about("Format Bash scripts")
             .arg(libargs::flag("write").help("Rewrite each FILE in place"))
             .arg(libargs::flag("check").help("List unformatted files and exit 1"))
@@ -50,7 +52,7 @@ Both `libregx -ims replace pat -repl file.txt` and
 `libregx replace -ims -- -pat -repl -` parse cleanly with zero manual flag
 loops.
 
-## Pattern 3: Cross-Arg `requires` & Delimited Options (`libcolr`)
+## Pattern 3: Cross-Arg `requires`, `default_missing_value` & `overrides_with` (`libcolr`)
 
 ```fol
 fun build_paint_subcmd(): libargs::Command = {
@@ -59,11 +61,16 @@ fun build_paint_subcmd(): libargs::Command = {
         .arg(libargs::positional("text").required(true))
         .arg(libargs::option("tone").int_range(0, 255))
         .arg(libargs::option("tone-mode").possible_values({ "oklab", "oklch", "srgb" }).requires("tone"))
+        .arg(libargs::option("color").possible_values({ "auto", "always", "never" }).default_missing_value("always"))
+        .arg(libargs::flag("plain").overrides_with("color"))
         .arg(libargs::option("style").value_delimiter(",").multiple(true));
 };
 ```
 
-## Pattern 4: Multi-Arg Repeatable Flags & Child Command Passthrough (`vb`)
+- `--color` without a value binds `"always"`; `--color=never` binds `"never"`.
+- `--color=always --plain` resolves cleanly with `plain` active and `color` cleared.
+
+## Pattern 4: Multi-Arg Repeatable Flags, Event Order & Passthrough (`vb`)
 
 ```fol
 fun build_vb_cli(): libargs::Command = {
@@ -73,16 +80,18 @@ fun build_vb_cli(): libargs::Command = {
         .trailing_var_arg(true)
         .stop_at_positional(true)
         .arg(libargs::flag("unshare-all").help("Unshare all supported namespaces"))
-        .arg(libargs::option("ro-bind").value_name("SRC DEST").num_args(2, 2).multiple(true))
-        .arg(libargs::positional("command").multiple(true).required(true));
+        .arg(libargs::option("ro-bind").value_name("SRC DEST").num_args(2, 2).multiple(true).value_hint(libargs::ValueHint::AnyPath))
+        .arg(libargs::option("rw-bind").value_name("SRC DEST").num_args(2, 2).multiple(true).value_hint(libargs::ValueHint::AnyPath))
+        .arg(libargs::positional("command").multiple(true).required(true).value_hint(libargs::ValueHint::CommandName));
 };
 ```
 
-For `vb --unshare-all --ro-bind /usr /usr ls -la /usr`:
+For `vb --unshare-all --ro-bind /usr /usr --rw-bind /tmp /tmp ls -la /usr`:
 - `m.get_groups("ro-bind")` returns `{ { "/usr", "/usr" } }`.
+- `m.events()` and `m.indices_of("ro-bind")` preserve exact CLI ordering between interleaved `--ro-bind` and `--rw-bind` mounts.
 - `m.raw_trailing()` returns `{ "ls", "-la", "/usr" }`.
 
-## Pattern 5: Repurposing `-h` on Nested Subcommands (`syslink`)
+## Pattern 5: Repurposing `-h` & Entrypoint Wiring with `run_outcome` (`syslink`)
 
 ```fol
 var start_cmd: libargs::Command = libargs::cmd_new("start")
@@ -93,4 +102,15 @@ var start_cmd: libargs::Command = libargs::cmd_new("start")
 ```
 
 Setting `.disable_help_short(true)` frees `-h` for `--host` while keeping
-`--help` active and keeping `validate_spec` completely clean.
+`--help` active and keeping `validate_spec` clean. In `main()`, dispatch via
+`libargs::run_outcome([bor]cmd)`:
+
+```fol
+pro[] main(): int = {
+    var cmd: libargs::Command = build_cli();
+    when (libargs::run_outcome([bor]cmd)) {
+        is(libargs::RunOutcome::Ok(m)) { return run_app([bor]m); }
+        is(libargs::RunOutcome::Exit(code)) { return code; }
+    };
+};
+```

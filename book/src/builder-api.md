@@ -16,18 +16,24 @@ fun build_cli(): libargs::Command = {
         .long_about("Manage overlay mesh tunnels, configuration, and daemon lifecycle.")
         .author("fol-libs contributors")
         .subcommand_required(true)
+        .arg_required_else_help(true)
         .example("vine daemon run -c /etc/vine.toml")
         .after_help("See 'vine help <subcommand>' for command-specific options.")
         .arg(libargs::flag("verbose").short("v").count(true).global(true).help("Increase verbosity"))
         .subcommand(libargs::cmd_new("daemon")
+            .alias("d")
             .about("Manage the vine daemon")
             .subcommand_required(true)
             .subcommand(libargs::cmd_new("run")
+                .with_version("2.0.0")
+                .alias("r")
                 .about("Run daemon in foreground")
                 .arg(libargs::option("config")
                     .short("c")
+                    .alias("cfg")
                     .value_name("PATH")
                     .value_type(libargs::ValueType::Path)
+                    .value_hint(libargs::ValueHint::FilePath)
                     .default_val("/etc/libvine/vine.toml")
                     .env("VINE_CONFIG")
                     .help("Path to configuration file"))));
@@ -38,7 +44,9 @@ fun build_cli(): libargs::Command = {
 
 | Method | Purpose |
 |---|---|
-| `.with_version(ver)` | Sets version string and enables built-in `-V`/`--version` on root |
+| `.with_version(ver)` | Sets version string and enables `-V`/`--version` on root or any subcommand |
+| `.alias(name)` | Registers an alternate name for matching a subcommand |
+| `.hidden(b)` | Hides a subcommand from help, typo suggestions, completions, and manpages while keeping it parseable |
 | `.about(text)` / `.long_about(text)` | Short (`-h`) and extended (`--help`) descriptions |
 | `.author(text)` | Optional author line in `--help` and manpage `.SH AUTHOR` |
 | `.usage(override)` | Replaces the auto-generated `Usage:` line |
@@ -46,13 +54,14 @@ fun build_cli(): libargs::Command = {
 | `.arg(a)` / `.arg_group(g)` | Registers an `Arg` or `ArgGroup` on the command node |
 | `.subcommand(sub)` | Arena-merges a child `Command` tree (supports arbitrary depth) |
 | `.subcommand_required(req)` | Requires a subcommand on bare invocation (`MissingSubcommand`) |
+| `.arg_required_else_help(b)` | Returns `ParseOutcome::Help` when invoked with no arguments on that node |
 | `.allow_hyphen_values(allow)` | Allows unknown hyphen-prefixed tokens to bind as positionals |
 | `.allow_external_subcommands(allow)` | Captures unrecognized subcommands + verbatim trailing args |
 | `.trailing_var_arg(enable)` | Captures remaining args verbatim once a variadic positional starts |
 | `.stop_at_positional(enable)` | Treats all tokens after the first positional as positionals |
 | `.disable_help_flag(b)` / `.disable_help_short(b)` | Disables `--help`/`-h` or frees `-h` (e.g. for `-h/--host`) |
 | `.disable_version_flag(b)` | Disables `-V`/`--version` even when `.with_version(...)` is set |
-| `.help_width(cols)` / `.color_mode(mode)` | Overrides default help width (`40..160`) and `ColorMode` |
+| `.help_width(cols)` / `.color_mode(mode)` | Overrides default help width (`40..160`) and `ColorMode` (subcommands override ancestors when not `Auto`) |
 
 > **Note:** Because FOL canonicalizes identifiers case-insensitively in module
 > symbol tables, the version builder is named `.with_version(...)` so it does
@@ -69,8 +78,19 @@ Three constructors cover all argument kinds:
 ### Key `Arg` Modifiers
 
 - Naming & docs: `.short(ch)`, `.long(name)`, `.alias(name)`, `.value_name(name)`, `.help(text)`, `.long_help(text)`, `.hidden(true)`.
-- Sources & cardinality: `.required(true)`, `.default_val(val)`, `.env(var_name)`, `.multiple(true)`, `.num_args(min_n, max_n)`, `.value_delimiter(",")`, `.global(true)`.
-- Validation & constraints: `.value_type(ValueType)`, `.int_range(lo, hi)`, `.flt_range(lo, hi)`, `.possible_values(vals)`, `.allow_hyphen_values(true)`, `.conflicts_with(other_id)`, `.requires(other_id)`.
+- Sources & cardinality: `.required(true)`, `.default_val(val)`, `.default_missing_value(val)` (makes `--opt` without a value bind `val` while `--opt=foo` binds `foo`), `.env(var_name)`, `.multiple(true)`, `.num_args(min_n, max_n)`, `.value_delimiter(",")`, `.global(true)`.
+- Validation & constraints: `.value_type(ValueType)`, `.value_hint(ValueHint)`, `.int_range(lo, hi)`, `.flt_range(lo, hi)`, `.possible_values(vals)`, `.allow_hyphen_values(true)`, `.conflicts_with(other_id)`, `.overrides_with(other_id)`, `.requires(other_id)`.
+
+### `ValueHint`
+
+Shell completion generators consult `ValueHint` alongside `ValueType::Path`:
+
+- `ValueHint::Unknown` (default)
+- `ValueHint::FilePath`
+- `ValueHint::DirPath`
+- `ValueHint::Url`
+- `ValueHint::CommandName`
+- `ValueHint::AnyPath`
 
 ### `ArgGroup`
 
@@ -93,10 +113,10 @@ var issues: vec[libargs::SpecIssue] = libargs::validate_spec([bor]cmd);
 ```
 
 `validate_spec` checks every node across the arena for:
-- Empty command names or duplicate child subcommand names.
-- Empty or duplicate argument IDs, short flags, long names, aliases, and `--no-<long>` negatable collisions.
-- Invalid short bytes (rejects `-`, `=`, spaces, multi-byte strings) or invalid long names (leading `-`, `=`, whitespace).
-- `-h` collisions when `disable_help_short(true)` and `disable_help_flag(true)` are not set.
-- Invalid `num_args` bounds (`!arity_valid`) and inverted `int_range`/`flt_range`.
+- Empty command names, duplicate child subcommand names, or invalid/colliding subcommand aliases.
+- Empty or duplicate argument IDs, short flags, long names, arg aliases, `--no-<long>` negatable collisions, and global-vs-ancestor collisions.
+- Invalid short bytes (rejects `-`, `=`, spaces, multi-byte strings) or invalid long/alias names (leading `-`, `=`, whitespace).
+- `-h`/`--help` and `-V`/`--version` collisions when the corresponding auto flags are enabled.
+- Invalid `num_args` bounds (`!arity_valid`), inverted `int_range`/`flt_range`, and invalid `default_val` / `default_missing_value` against type, range, or `possible_values`.
 - Required positionals placed after optional positionals, or any positional placed after a variadic positional.
-- Self-referential or dangling `conflicts_with`, `requires`, and `ArgGroup` member IDs.
+- Self-referential or dangling `conflicts_with`, `overrides_with`, `requires`, and duplicate or dangling `ArgGroup` member IDs.
