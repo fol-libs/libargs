@@ -186,7 +186,7 @@ fun help_arg_alias_list(a[bor]: Arg): str = {
         };
         i = i + 1;
     };
-    return std::strn::join(parts, ", ");
+    return std::strn::join([bor]parts, ", ");
 };
 
 fun arg_has_rich_pv_help(a[bor]: Arg): bol = {
@@ -233,7 +233,7 @@ fun help_meta_tags_with_env(a[bor]: Arg, long_mode: bol, env[bor]: vec[EnvPair])
     if (not a.hide_possible_values and not (long_mode and arg_has_rich_pv_help(a))) {
         var vis_pvs: vec[str] = collect_visible_value_candidates(a);
         if (.len(vis_pvs) > 0) {
-            tags.push("[possible values: " + std::strn::join(vis_pvs, ", ") + "]");
+            tags.push("[possible values: " + std::strn::join([bor]vis_pvs, ", ") + "]");
         };
     };
     return tags;
@@ -496,7 +496,7 @@ fun render_plain_cmd_section(
             if (.len(rstr) > 0) { rstr = rstr + " " + dtag; } else { rstr = dtag; };
         };
         if (.len(child.aliases) > 0) {
-            var tag: str = "[aliases: " + std::strn::join(child.aliases, ", ") + "]";
+            var tag: str = "[aliases: " + std::strn::join([bor]child.aliases, ", ") + "]";
             if (.len(rstr) > 0) { rstr = rstr + " " + tag; } else { rstr = tag; };
         };
         lefts.push(lstr);
@@ -1007,7 +1007,7 @@ pro[] render_styled_cmd_section(
             if (.len(rstr) > 0) { rstr = rstr + " " + dtag; } else { rstr = dtag; };
         };
         if (.len(child.aliases) > 0) {
-            var tag: str = paint_meta_tag("[aliases: " + std::strn::join(child.aliases, ", ") + "]", theme, pol);
+            var tag: str = paint_meta_tag("[aliases: " + std::strn::join([bor]child.aliases, ", ") + "]", theme, pol);
             if (.len(rstr) > 0) { rstr = rstr + " " + tag; } else { rstr = tag; };
         };
         lefts.push(lstr);
@@ -1423,7 +1423,7 @@ fun render_tree_node_plain(cmd[bor]: Command, nid: int, prefix: str, depth: int)
         };
         var[mut] line: str = prefix + conn + ch.name;
         if (.len(ch.aliases) > 0) {
-            line = line + " [aliases: " + std::strn::join(ch.aliases, ", ") + "]";
+            line = line + " [aliases: " + std::strn::join([bor]ch.aliases, ", ") + "]";
         };
         if (.len(ch.about_text) > 0) {
             line = line + "  " + ch.about_text;
@@ -1469,7 +1469,7 @@ pro[] render_tree_node_styled(
         };
         var[mut] line: str = paint_with(prefix + conn, theme.meta, pol) + paint_with(ch.name, theme.literal, pol);
         if (.len(ch.aliases) > 0) {
-            line = line + " " + paint_meta_tag("[aliases: " + std::strn::join(ch.aliases, ", ") + "]", theme, pol);
+            line = line + " " + paint_meta_tag("[aliases: " + std::strn::join([bor]ch.aliases, ", ") + "]", theme, pol);
         };
         if (.len(ch.about_text) > 0) {
             line = line + "  " + paint_words(ch.about_text, theme.description, pol);

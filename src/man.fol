@@ -196,7 +196,7 @@ fun man_render_subcmd_entries(cmd[bor]: Command, ids[bor]: vec[int]): str = {
             if (.len(sdesc) > 0) { sdesc = sdesc + " " + vnote; } else { sdesc = vnote; };
         };
         if (.len(sub.aliases) > 0) {
-            var anote: str = "[aliases: " + std::strn::join(sub.aliases, ", ") + "]";
+            var anote: str = "[aliases: " + std::strn::join([bor]sub.aliases, ", ") + "]";
             if (.len(sdesc) > 0) { sdesc = sdesc + " " + anote; } else { sdesc = anote; };
         };
         if (.len(sdesc) == 0) { sdesc = "Run the " + sub.name + " subcommand."; };
@@ -265,7 +265,7 @@ fun[exp] render_manpage_for_cmd(cmd[bor]: Command, cmd_id: int, section: int): s
         if (.len(desc) > 0) { desc = desc + "\n" + dnote; } else { desc = dnote; };
     };
     if (.len(node.aliases) > 0) {
-        var al_note: str = "Aliases: " + std::strn::join(node.aliases, ", ") + ".";
+        var al_note: str = "Aliases: " + std::strn::join([bor]node.aliases, ", ") + ".";
         if (.len(desc) > 0) { desc = desc + "\n" + al_note; } else { desc = al_note; };
     };
     if (.len(desc) > 0) {

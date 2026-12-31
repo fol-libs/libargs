@@ -1097,7 +1097,7 @@ fun emit_bash(cmd[bor]: Command): str = {
             };
             if (vis_children > 0 and not has_help_sub) { pos_words.push("help"); };
 
-            var fjoined: str = std::strn::join(flag_words, " ");
+            var fjoined: str = std::strn::join([bor]flag_words, " ");
             out = out + "            if [[ \"$cur\" == -* ]]; then\n";
             out = out + "                COMPREPLY=( $(compgen -W '" + comp_escape_sq(fjoined) + "' -- \"$cur\") )\n";
             if (.len(pos_words) > 0 or has_path_pos or has_dir_pos or has_cmd_pos) {
@@ -1227,7 +1227,7 @@ fun zsh_excl_prefix(eff[bor]: vec[Arg], node[bor]: CommandNode, a[bor]: Arg): st
 
     if (.len(excls) <= 1 and .len(conflict_ids) == 0) { return ""; };
     if (.len(excls) == 0) { return ""; };
-    return "(" + std::strn::join(excls, " ") + ")";
+    return "(" + std::strn::join([bor]excls, " ") + ")";
 };
 
 fun emit_zsh(cmd[bor]: Command): str = {
@@ -1434,7 +1434,7 @@ fun fish_node_condition(cmd[bor]: Command, nid: int): str = {
             names.push(anc.aliases[k]);
             k = k + 1;
         };
-        cond = cond + "__fish_seen_subcommand_from " + std::strn::join(names, " ");
+        cond = cond + "__fish_seen_subcommand_from " + std::strn::join([bor]names, " ");
         i = i + 1;
     };
     if (has_children) {
@@ -1455,7 +1455,7 @@ fun fish_node_condition(cmd[bor]: Command, nid: int): str = {
             ci = ci + 1;
         };
         if (not has_help_sub) { cnames.push("help"); };
-        cond = cond + "; and not __fish_seen_subcommand_from " + std::strn::join(cnames, " ");
+        cond = cond + "; and not __fish_seen_subcommand_from " + std::strn::join([bor]cnames, " ");
     };
     return cond;
 };
@@ -1474,7 +1474,7 @@ fun fish_join_rich_pv_args(a[bor]: Arg): str = {
         };
         i = i + 1;
     };
-    return std::strn::join(items, " ");
+    return std::strn::join([bor]items, " ");
 };
 
 fun fish_opt_value_flags(a[bor]: Arg): str = {
@@ -1483,7 +1483,7 @@ fun fish_opt_value_flags(a[bor]: Arg): str = {
     };
     var vis_pvs: vec[str] = collect_visible_value_candidates(a);
     if (.len(vis_pvs) > 0) {
-        return " -f -a '" + comp_escape_fish_sq(std::strn::join(vis_pvs, " ")) + "'";
+        return " -f -a '" + comp_escape_fish_sq(std::strn::join([bor]vis_pvs, " ")) + "'";
     };
     if (comp_is_dir_hint(a)) { return " -f -a '(__fish_complete_directories)'"; };
     if (comp_is_cmd_hint(a)) { return " -f -a '(__fish_complete_command)'"; };
@@ -1551,7 +1551,7 @@ fun emit_fish(cmd[bor]: Command): str = {
                         } else {
                             var vis_pvs: vec[str] = collect_visible_value_candidates([bor]a);
                             if (.len(vis_pvs) > 0) {
-                                var words: str = comp_escape_fish_sq(std::strn::join(vis_pvs, " "));
+                                var words: str = comp_escape_fish_sq(std::strn::join([bor]vis_pvs, " "));
                                 out = out + "complete -c " + qroot + " -f" + cond_arg + " -a '" + words + "'";
                                 if (.len(desc) > 0) { out = out + " -d '" + desc + "'"; };
                                 out = out + "\n";
@@ -1943,7 +1943,7 @@ fun emit_carapace_flag_line(a[bor]: Arg, ind: str): str = {
     var k_flag: ArgKind = ArgKind::Flag;
     var spells: vec[str] = spec_arg_spellings(a, true);
     if (.len(spells) == 0) { return ""; };
-    var key: str = std::strn::join(spells, ", ");
+    var key: str = std::strn::join([bor]spells, ", ");
     var[mut] out: str = "";
     if (arg_kind_eq([bor]a.kind, [bor]k_opt) and (a.max_args == 0 - 1 or a.min_args > 1)) {
         var[mut] nargs_s: str = "-1";
@@ -1990,7 +1990,7 @@ fun carapace_collect_exclusives(node[bor]: CommandNode, eff[bor]: vec[Arg]): vec
                 mi = mi + 1;
             };
             if (.len(keys) >= 2) {
-                var sig: str = std::strn::join(keys, "|");
+                var sig: str = std::strn::join([bor]keys, "|");
                 if (not str_vec_contains([bor]seen_sigs, sig)) {
                     seen_sigs.push(sig);
                     groups.push(keys);

@@ -419,7 +419,7 @@ fun json_matches_impl(m[bor]: Matches, pretty: bol): str = {
     };
     var ws: vec[str] = m.warnings();
     var[mut] out: str = "{";
-    out = out + json_field("command_path", json_str(std::strn::join(path_names, " ")), pretty, 1, true);
+    out = out + json_field("command_path", json_str(std::strn::join([bor]path_names, " ")), pretty, 1, true);
     out = out + json_field("cursor", std::fmt::int_to_str(m.cursor), pretty, 1, false);
     out = out + json_field("warnings", json_str_array([bor]ws, pretty, 1), pretty, 1, false);
     var[mut] frs_j: str = "[]";

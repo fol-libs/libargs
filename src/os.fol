@@ -75,7 +75,7 @@ pro[exp] detect_term_width(cmd_override: int): int = {
         };
     };
     if (std::term::isatty(std::term::STDOUT)) {
-        var sz: vec[int] = std::term::tty_size(std::term::STDOUT);
+        var sz: vec[int] = std::term::tty_size(std::term::STDOUT) || return 80;
         if (.len(sz) >= 2 and sz[0] > 0) {
             return clamp_help_width(sz[0]);
         };

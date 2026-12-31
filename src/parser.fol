@@ -501,7 +501,7 @@ fun validate_single_value(cmd[bor]: Command, cmd_id: int, a[bor]: Arg, val: str)
     };
     if (not check_possible_value(a, val)) {
         var tip: str = suggest_value_tip(a, val);
-        var choices: str = std::strn::join(collect_visible_value_candidates(a), ", ");
+        var choices: str = std::strn::join([bor]collect_visible_value_candidates(a), ", ");
         var detail: str = "invalid value '" + val + "' for '" + lbl + "' [possible values: " + choices + "]";
         return make_arg_error(ArgErrorKind::InvalidChoice, cmd, cmd_id, lbl, detail, tip);
     };
@@ -1233,7 +1233,7 @@ fun validate_constraints(cmd[bor]: Command, frames[bor]: vec[MatchFrame]): opt[A
                 };
             };
             if (not negate_reqs and g.required and present_cnt == 0) {
-                var msg: str = "one argument from group '" + g.id + "' is required (" + std::strn::join(member_lbls, ", ") + ")";
+                var msg: str = "one argument from group '" + g.id + "' is required (" + std::strn::join([bor]member_lbls, ", ") + ")";
                 return make_arg_error(ArgErrorKind::GroupRequired, cmd, cid, g.id, msg, "");
             };
             gi = gi + 1;
@@ -1282,7 +1282,7 @@ fun validate_constraints(cmd[bor]: Command, frames[bor]: vec[MatchFrame]): opt[A
                 ai = ai + 1;
             };
             if (.len(missing_lbls) > 0) {
-                var joined: str = std::strn::join(missing_lbls, ", ");
+                var joined: str = std::strn::join([bor]missing_lbls, ", ");
                 var[mut] msg: str = "the following required argument was not provided: " + joined;
                 if (.len(missing_lbls) > 1) {
                     msg = "the following required arguments were not provided: " + joined;
@@ -1361,7 +1361,7 @@ fun[exp] parse_argv_detailed_with_prog(
                     active_cid = mcid;
                 }
                 is(SubcmdLookup::Ambiguous(names)) {
-                    var msg: str = "ambiguous subcommand prefix '" + base + "' matches: " + std::strn::join(names, ", ");
+                    var msg: str = "ambiguous subcommand prefix '" + base + "' matches: " + std::strn::join([bor]names, ", ");
                     return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::AmbiguousPrefix, cmd, 0, base, msg, "")));
                 }
                 is(SubcmdLookup::None) {
@@ -1440,13 +1440,13 @@ fun[exp] parse_argv_detailed_with_prog(
                 is(LongLookup::Exact(idx)) { aidx = idx; }
                 is(LongLookup::NegExact(idx)) { aidx = idx; is_neg = true; }
                 is(LongLookup::Ambiguous(lbls)) {
-                    var msg: str = "ambiguous argument prefix '--" + name + "' matches: " + std::strn::join(lbls, ", ");
+                    var msg: str = "ambiguous argument prefix '--" + name + "' matches: " + std::strn::join([bor]lbls, ", ");
                     return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::AmbiguousPrefix, cmd, active_cid, "--" + name, msg, "")));
                 }
                 is(LongLookup::None) {
                     var ahit: AncLongHit = find_ancestor_long(cmd, [bor]frames, active_idx, name);
                     if (.len(ahit.ambig) > 0) {
-                        var msg: str = "ambiguous argument prefix '--" + name + "' matches: " + std::strn::join(ahit.ambig, ", ");
+                        var msg: str = "ambiguous argument prefix '--" + name + "' matches: " + std::strn::join([bor]ahit.ambig, ", ");
                         return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::AmbiguousPrefix, cmd, active_cid, "--" + name, msg, "")));
                     };
                     if (ahit.found) {
@@ -1812,7 +1812,7 @@ fun[exp] parse_argv_detailed_with_prog(
                     when (resolve_child_subcmd(cmd, target_id, sub_tok)) {
                         is(SubcmdLookup::Exact(nxt_cid)) { target_id = nxt_cid; }
                         is(SubcmdLookup::Ambiguous(names)) {
-                            var msg: str = "ambiguous subcommand prefix '" + sub_tok + "' matches: " + std::strn::join(names, ", ");
+                            var msg: str = "ambiguous subcommand prefix '" + sub_tok + "' matches: " + std::strn::join([bor]names, ", ");
                             return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::AmbiguousPrefix, cmd, target_id, sub_tok, msg, "")));
                         }
                         is(SubcmdLookup::None) {
@@ -1839,7 +1839,7 @@ fun[exp] parse_argv_detailed_with_prog(
                     handled = true;
                 }
                 is(SubcmdLookup::Ambiguous(names)) {
-                    var msg: str = "ambiguous subcommand prefix '" + tok + "' matches: " + std::strn::join(names, ", ");
+                    var msg: str = "ambiguous subcommand prefix '" + tok + "' matches: " + std::strn::join([bor]names, ", ");
                     return detailed_plain(ParseOutcome::Err(make_arg_error(ArgErrorKind::AmbiguousPrefix, cmd, active_cid, tok, msg, "")));
                 }
                 is(SubcmdLookup::None) { }
