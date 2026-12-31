@@ -1,6 +1,6 @@
 # Introduction
 
-`libargs` is a pure-FOL (`fol 0.8.x`, `fol_model = "memo"`) declarative CLI
+`libargs` is a pure-FOL (`fol 0.10.x`, `fol_model = "memo"`) declarative CLI
 argument parser, themed help & diagnostics renderer, multi-candidate typo
 suggester, dynamic & static shell completion engine, and Unix `man(7)` manpage
 generator. It delivers full Rust `clap` v4 + Go `cobra`/`pflag` parity with
@@ -72,7 +72,7 @@ build.add_dep({
     alias = "libargs",
     source = "git",
     target = "git+https://github.com/fol-libs/libargs.git",
-    version = "tag:v0.1.0",
+    version = "tag:v0.2.0",
 });
 ```
 

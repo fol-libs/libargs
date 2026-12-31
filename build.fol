@@ -2,7 +2,7 @@ pro[] build(): non = {
     var build = .build();
     build.meta({
         name = "libargs",
-        version = "0.1.1",
+        version = "0.2.0",
         kind = "lib",
         description = "Pure-FOL declarative CLI argument parser, colored help renderer, and shell completion generator",
         license = "MIT",
