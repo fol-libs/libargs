@@ -13,7 +13,7 @@ pro[] expect_true(label: str, ok: bol): int = {
 
 pro[] main(): int = {
     var[mut] bad: int = 0;
-    bad = bad + expect_true("libargs version is non-empty", libargs::VERSION == "0.2.0");
+    bad = bad + expect_true("libargs version is non-empty", libargs::VERSION == "0.2.1");
     bad = bad + expect_true("exit code constants", libargs::EXIT_OK == 0 and libargs::EXIT_USAGE == 2);
     bad = bad + run_spec_and_values_tests();
     bad = bad + run_parse_basic_tests();

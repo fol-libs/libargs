@@ -55,7 +55,7 @@ build.add_dep({
     alias = "libargs",
     source = "git",
     target = "git+https://github.com/fol-libs/libargs.git",
-    version = "tag:v0.2.0",
+    version = "tag:v0.2.1",
 });
 ```
 

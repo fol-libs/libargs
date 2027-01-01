@@ -3,7 +3,7 @@ pro[] build(): non = {
     build.require_fol({ minimum = "0.11.1" });
     build.meta({
         name = "libargs",
-        version = "0.2.0",
+        version = "0.2.1",
         kind = "lib",
         description = "Pure-FOL declarative CLI argument parser, colored help renderer, and shell completion generator",
         license = "MIT",
@@ -13,7 +13,7 @@ pro[] build(): non = {
         alias = "libcolr",
         source = "git",
         target = "git+https://github.com/fol-libs/libcolr.git",
-        version = "tag:v0.1.0",
+        version = "tag:v0.1.1",
     });
     var graph = build.graph();
     var target = graph.standard_target();
