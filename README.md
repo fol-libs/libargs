@@ -1,6 +1,6 @@
 # libargs
 
-Pure-FOL (`fol 0.10.x`, `fol_model = "memo"`) declarative CLI argument parser,
+Pure-FOL (`fol` 0.11.1 or newer, `fol_model = "memo"`) declarative CLI argument parser,
 themed help & diagnostics renderer, multi-candidate typo suggester, dynamic &
 static shell completion engine, and Unix `man(7)` manpage generator. Shipped
 strictly as a pure static library (`kind = "lib"`, no `cmd/`) with full Rust

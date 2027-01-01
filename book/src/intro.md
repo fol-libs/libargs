@@ -1,6 +1,6 @@
 # Introduction
 
-`libargs` is a pure-FOL (`fol 0.10.x`, `fol_model = "memo"`) declarative CLI
+`libargs` is a pure-FOL (`fol` 0.11.1 or newer, `fol_model = "memo"`) declarative CLI
 argument parser, themed help & diagnostics renderer, multi-candidate typo
 suggester, dynamic & static shell completion engine, and Unix `man(7)` manpage
 generator. It delivers full Rust `clap` v4 + Go `cobra`/`pflag` parity with
